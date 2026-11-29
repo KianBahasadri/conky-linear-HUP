@@ -4,7 +4,7 @@ local root = arg[1]
 local shared = dofile(root .. '/conky/renderer-shared.lua')
 local ui = shared.ui
 local files, labels, trails, dashes, rects, lines, text_calls = {}, {}, {}, {}, {}, {}, {}
-local marks, icons = {}, {}
+local marks, icons, badges = {}, {}, {}
 local width, height = 1136, 420
 shared.read_file = function(path) return files[path:match('/([^/]+)$')] end
 shared.wrap_title = function(_, value) return {value} end
@@ -35,7 +35,12 @@ ui.mark = function(_, key, x, y, size)
   return true
 end
 ui.group = function(_, alpha, callback) callback() end
-ui.badge = function(_, value) labels[#labels + 1] = value; return #value * 6 + 16 end
+ui.badge = function(_, value, x, y, kind, opts)
+  labels[#labels + 1] = value
+  local w = #value * 6 + 16
+  badges[#badges + 1] = {x = opts and opts.right and x - w or x, y = y, w = w, kind = kind}
+  return w
+end
 ui.callout = function(_, label, message) labels[#labels + 1] = label .. ': ' .. message; return 36 end
 ui.metric = function(_, label, value) labels[#labels + 1] = label; labels[#labels + 1] = value end
 ui.reading = function(_, _, value, unit) labels[#labels + 1] = value .. (unit or '') end
@@ -50,7 +55,7 @@ os.time = function(date) return date and original_time(date) or 120000 end
 
 local function draw(name)
   labels, trails, dashes, rects, lines, text_calls = {}, {}, {}, {}, {}, {}
-  marks, icons = {}, {}
+  marks, icons, badges = {}, {}, {}
   dofile(root .. '/conky/' .. name)(shared, '/fixture').draw()
 end
 local function has(value)
@@ -194,6 +199,43 @@ for _, mark in ipairs(marks) do
   assert(mark.x - mark.size * 0.6 >= 0 and mark.x + mark.size * 0.6 <= width,
     'coincident logos must fit at the month-end window edge')
 end
+
+local billing_file = 'billing-usage-render.tsv'
+files[billing_file] = table.concat({
+  'meta\tok\t1\tday\t15\tdaysInMonth\t30\telapsedFraction\t0.5',
+  'provider\tazure\tAZR\t38bdf8\tprepaid\t1\t0\t0.3\t0.7\t1\tazure-credits',
+  'history\tazure\t14\t0.25',
+}, '\n')
+draw('billing-renderer.lua')
+local fresh_mark = marks[1]
+assert(fresh_mark.key == 'azure' and #badges == 0, 'fresh Azure uses the normal marker')
+
+local stale_azure = 'provider\tazure\tAZR\t38bdf8\tprepaid\t1\t1\t0.3\t0.7\t1\tazure-credits'
+for _, meta in ipairs({
+  'meta\tok\t1\tday\t15\tdaysInMonth\t30\telapsedFraction\t0.5',
+  'meta\tok\t1\tday\t24\tdaysInMonth\t30\telapsedFraction\t0.8',
+}) do
+  files[billing_file] = table.concat({meta, stale_azure, 'history\tazure\t14\t0.25', 'history\tazure\t15\t0.3'}, '\n')
+  draw('billing-renderer.lua')
+  assert(marks[1].x == fresh_mark.x and marks[1].y == fresh_mark.y, 'stale Azure must stay at the last observation')
+  assert(dashes[1].x1 == fresh_mark.x and dashes[1].y1 == fresh_mark.y, 'stale forecast must use its original starting point')
+  for _, trail in ipairs(trails) do
+    for _, point in ipairs(trail.points) do
+      assert(point[1] <= fresh_mark.x, 'stale Azure must not add samples to the trail')
+    end
+  end
+  local badge = badges[1]
+  assert(has('Re-authenticate') and badge.kind == 'danger' and badge.x > fresh_mark.x + fresh_mark.size / 2,
+    'stale Azure needs a red re-authentication badge to the right of its mark')
+end
+
+files[billing_file] = table.concat({
+  'meta\tok\t1\tday\t30\tdaysInMonth\t30\telapsedFraction\t1',
+  stale_azure, 'history\tazure\t29\t0.3',
+}, '\n')
+draw('billing-renderer.lua')
+assert(badges[1].x >= 0 and badges[1].x + badges[1].w < marks[1].x - marks[1].size / 2,
+  'the badge must fit beside the marker near month-end without moving it')
 width, height = 1136, 420
 
 files['weather-status.json'] = [[{"ok":true,"temperature":16,"aqi":23}]]

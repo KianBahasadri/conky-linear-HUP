@@ -195,6 +195,11 @@ After a daily Cost Management throttle, the fetcher uses Usage Details for six
 hours before retrying Cost Management; the cooldown is persisted per Azure
 subscription, so frequent polls do not keep hammering the throttled endpoint.
 
+When Azure data goes stale, its logo and cached forecast stay anchored to the
+last recorded day and value. A red `Re-authenticate` badge appears to the right
+of the logo, or to its left if the label would run past the window edge. A
+successful refresh clears the badge and resumes plotting at today's position.
+
 ## GitHub Actions
 
 GitHub Actions is an included-minutes allowance rather than a dollar cap. When

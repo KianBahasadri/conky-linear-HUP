@@ -103,18 +103,24 @@ return function(shared, repo_root)
     for _, provider in ipairs(state.providers) do
       local item = {id = provider.id, name = names[provider.id] or provider.code,
         logo = logos[provider.id], stale = provider.stale, detail = provider.detail,
-        ok = provider.ok, history = {}}
+        ok = provider.ok, history = {}, stale_azure = provider.id == 'azure' and provider.stale}
       if provider.ok then
-        item.current = provider.current_pressure * 100
-        item.forecast = provider.forecast_available and provider.forecast_pressure * 100 or nil
+        local history_end = item.stale_azure and state.day or state.day - 1
         table.sort(provider.history, function(a, b) return (a.day or 0) < (b.day or 0) end)
         for _, sample in ipairs(provider.history) do
-          if sample.day and sample.day >= 1 and sample.day < state.day then
+          if sample.day and sample.day >= 1 and sample.day <= history_end then
             item.history[#item.history + 1] = {day = sample.day,
               t = sample.day / state.days_in_month, value = sample.pressure * 100}
             model.maximum = math.max(model.maximum, sample.pressure * 100)
           end
         end
+        if item.stale_azure then
+          local latest = item.history[#item.history]
+          if latest then item.current, item.current_t = latest.value, latest.t end
+        else
+          item.current, item.current_t = provider.current_pressure * 100, model.elapsed
+        end
+        item.forecast = item.current and provider.forecast_available and provider.forecast_pressure * 100 or nil
         model.maximum = math.max(model.maximum, item.current or 0, item.forecast or 0)
       end
       if item.current and item.current > 100 then item.severity, item.status = 'danger', 'Over limit now'
@@ -192,7 +198,7 @@ return function(shared, repo_root)
     local mark_size = width < 480 and 16 or 22
     local mark_positions, coincident = {}, {}
     for _, item in ipairs(model.items) do
-      if item.current then
+      if item.current and not item.stale_azure then
         coincident[item.current] = coincident[item.current] or {}
         table.insert(coincident[item.current], item)
       end
@@ -209,7 +215,7 @@ return function(shared, repo_root)
       end
     end
 
-    local plotted = false
+    local plotted, stale_azure_mark = false, nil
     for _, item in ipairs(model.items) do
       if item.current or item.forecast then plotted = true end
       local opacity = (item.severity == 'good' or item.severity == 'caution') and 0.45 or 1
@@ -217,8 +223,8 @@ return function(shared, repo_root)
       ui.group(cr, opacity, function()
         local observations = {}
         for _, sample in ipairs(item.history) do observations[#observations + 1] = sample end
-        if item.current then
-          observations[#observations + 1] = {day = state.day, t = model.elapsed, value = item.current}
+        if item.current and not item.stale_azure then
+          observations[#observations + 1] = {day = state.day, t = item.current_t, value = item.current}
         end
         -- Only consecutive stored days join into a trail; a lone sample stays a point.
         local run = {}
@@ -236,7 +242,7 @@ return function(shared, repo_root)
         for _, sample in ipairs(observations) do
           ui.circle(cr, sample.p[1], sample.p[2], 2, ui.accent)
         end
-        local current = item.current and point(model.elapsed, item.current)
+        local current = item.current and point(item.current_t, item.current)
         local show_forecast = item.forecast and item.forecast >= 50
         local endpoint = show_forecast and point(1, item.forecast) or nil
         if current and endpoint then
@@ -244,13 +250,14 @@ return function(shared, repo_root)
           if (item.current or 0) > 100 or item.forecast > 100 then
             local delta = item.forecast - (item.current or 0)
             local crossing = delta ~= 0 and (100 - (item.current or 0)) / delta or 0
-            local boundary = point(model.elapsed + (1 - model.elapsed) * shared.clamp(crossing, 0, 1), 100)
+            local boundary = point(item.current_t + (1 - item.current_t) * shared.clamp(crossing, 0, 1), 100)
             local from = (item.current or 0) > 100 and current or boundary
             local to = item.forecast > 100 and endpoint or boundary
             ui.dash(cr, from[1], from[2], to[1], to[2], ui.danger, 2, 5, 5)
           end
         end
         local mark = mark_positions[item] or current
+        if item.stale_azure then stale_azure_mark = mark end
         if mark and not ui.mark(cr, item.logo, mark[1], mark[2], mark_size) then
           ui.circle(cr, mark[1], mark[2], 4, ui.accent)
           ui.circle(cr, mark[1], mark[2], 4, ui.canvas, 1, 2)
@@ -265,6 +272,18 @@ return function(shared, repo_root)
           end
         end
       end)
+    end
+    if stale_azure_mark then
+      local label = 'Re-authenticate'
+      local x, y = stale_azure_mark[1], stale_azure_mark[2]
+      local gap = mark_size / 2 + 4
+      local badge_y = shared.clamp(y - 10, 0, height - 20)
+      local badge_width = ui.width(cr, label, 12, false, 'medium') + 16
+      if x + gap + badge_width <= width - 4 then
+        ui.badge(cr, label, x + gap, badge_y, 'danger')
+      else
+        ui.badge(cr, label, x - gap, badge_y, 'danger', {right = true})
+      end
     end
     if not plotted then
       ui.text(cr, 'Budget data unavailable', width / 2, height / 2,

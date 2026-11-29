@@ -1402,14 +1402,15 @@ def save_observation_history(store, today):
     return cleaned
 
 
-def map_history_from_store(store, provider_id, period):
+def map_history_from_store(store, provider_id, period, *, include_today=False):
     points = []
+    last_day = period["today"] if include_today else period["today"] - timedelta(days=1)
     for sample in store.get(provider_id) or []:
         try:
             sample_date = date.fromisoformat(str(sample.get("date") or ""))
         except ValueError:
             continue
-        if sample_date < period["periodStart"] or sample_date >= period["today"]:
+        if not period["periodStart"] <= sample_date <= last_day:
             continue
         if "pressure" not in sample:
             continue
@@ -1461,8 +1462,10 @@ def record_collected_observations(period, observed_at, providers):
 
 def attach_map_history(providers, store, period):
     for provider in providers:
+        provider_id = str(provider.get("id") or "")
         provider["history"] = map_history_from_store(
-            store, str(provider.get("id") or ""), period
+            store, provider_id, period,
+            include_today=provider_id == "azure" and bool(provider.get("stale")),
         )
 
 

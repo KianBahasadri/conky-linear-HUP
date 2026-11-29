@@ -1080,6 +1080,27 @@ def test_collect_seeds_azure_store_from_daily_api(monkeypatch, tmp_path):
     assert "2026-08-19" in azure_dates
 
 
+def test_stale_azure_keeps_last_observation_even_after_same_day_failure(monkeypatch, tmp_path):
+    _stub_collect_providers(monkeypatch, tmp_path)
+    measured_day = date(2026, 8, 19)
+    first = billing.collect(measured_day)
+    billing.write_output(first)
+    fresh_azure = next(item for item in first["providers"] if item["id"] == "azure")
+    assert fresh_azure["history"] == []
+
+    def expired_login(*_args):
+        raise billing.ProviderError("AADSTS70043")
+
+    monkeypatch.setattr(billing, "fetch_azure_credit_balance", expired_login)
+    for poll_day in (measured_day, date(2026, 8, 23)):
+        output = billing.collect(poll_day)
+        billing.write_output(output)
+        azure = next(item for item in output["providers"] if item["id"] == "azure")
+        assert azure["stale"]
+        assert azure["history"] == [{"day": 19, "pressure": fresh_azure["currentPressure"]}]
+        assert f"history\tazure\t19\t{fresh_azure['currentPressure']}\n" in billing.render_tsv(output)
+
+
 def test_collect_seeds_blacksmith_store_from_daily_cli(monkeypatch, tmp_path):
     isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setenv("BILLING_BLACKSMITH_ENABLED", "1")
