@@ -201,16 +201,16 @@ for _, mark in ipairs(marks) do
 end
 
 local billing_file = 'billing-usage-render.tsv'
+local fresh_azure = 'provider\tazure\tAZR\t38bdf8\tprepaid\t1\t0\t0.3\t0.7\t1\tazure-credits'
 files[billing_file] = table.concat({
   'meta\tok\t1\tday\t15\tdaysInMonth\t30\telapsedFraction\t0.5',
-  'provider\tazure\tAZR\t38bdf8\tprepaid\t1\t0\t0.3\t0.7\t1\tazure-credits',
-  'history\tazure\t14\t0.25',
+  fresh_azure, 'history\tazure\t14\t0.25',
 }, '\n')
 draw('billing-renderer.lua')
 local fresh_mark = marks[1]
 assert(fresh_mark.key == 'azure' and #badges == 0, 'fresh Azure uses the normal marker')
 
-local stale_azure = 'provider\tazure\tAZR\t38bdf8\tprepaid\t1\t1\t0.3\t0.7\t1\tazure-credits'
+local stale_azure = fresh_azure:gsub('\tprepaid\t1\t0\t', '\tprepaid\t1\t1\t', 1)
 for _, meta in ipairs({
   'meta\tok\t1\tday\t15\tdaysInMonth\t30\telapsedFraction\t0.5',
   'meta\tok\t1\tday\t24\tdaysInMonth\t30\telapsedFraction\t0.8',
@@ -229,12 +229,14 @@ for _, meta in ipairs({
     'stale Azure needs a red re-authentication badge to the right of its mark')
 end
 
-files[billing_file] = table.concat({
-  'meta\tok\t1\tday\t30\tdaysInMonth\t30\telapsedFraction\t1',
-  stale_azure, 'history\tazure\t29\t0.3',
-}, '\n')
+local month_end = 'meta\tok\t1\tday\t30\tdaysInMonth\t30\telapsedFraction\t1'
+files[billing_file] = month_end .. '\n' .. fresh_azure
 draw('billing-renderer.lua')
-assert(badges[1].x >= 0 and badges[1].x + badges[1].w < marks[1].x - marks[1].size / 2,
+local final_day_x = marks[1].x
+files[billing_file] = table.concat({month_end, stale_azure, 'history\tazure\t30\t0.3'}, '\n')
+draw('billing-renderer.lua')
+assert(marks[1].x == final_day_x, 'same-day stale Azure keeps the month-end marker inset')
+assert(badges[1].x >= 0 and badges[1].x + badges[1].w < final_day_x - marks[1].size / 2,
   'the badge must fit beside the marker near month-end without moving it')
 width, height = 1136, 420
 

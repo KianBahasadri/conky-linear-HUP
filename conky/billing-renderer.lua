@@ -110,7 +110,8 @@ return function(shared, repo_root)
         for _, sample in ipairs(provider.history) do
           if sample.day and sample.day >= 1 and sample.day <= history_end then
             item.history[#item.history + 1] = {day = sample.day,
-              t = sample.day / state.days_in_month, value = sample.pressure * 100}
+              t = sample.day == state.day and model.elapsed or sample.day / state.days_in_month,
+              value = sample.pressure * 100}
             model.maximum = math.max(model.maximum, sample.pressure * 100)
           end
         end
