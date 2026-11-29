@@ -75,6 +75,24 @@ class RenderError(Exception):
 
 # --- Lua toolchain ---------------------------------------------------------
 
+LUA_PROBE_TIMEOUT = 5
+
+# A compiled Lua module may only be loaded by the interpreter whose ABI it was
+# linked against. Loading a module built for another Lua version corrupts the
+# interpreter state and can hang instead of raising a clean error.
+LUA_LIBRARY_ABIS = {
+    "liblua5.4": "lua5.4",
+    "liblua5.3": "lua5.3",
+    "liblua5.1": "lua5.1",
+    "libluajit-5.1": "luajit",
+}
+LUA_INTERPRETER_ABIS = {
+    "lua5.4": "lua5.4",
+    "lua5.3": "lua5.3",
+    "lua5.1": "lua5.1",
+    "luajit": "luajit",
+}
+
 
 def conky_package_library_path():
     """Return Conky's module directory, which is where its Lua bindings live."""
@@ -89,6 +107,69 @@ def conky_package_library_path():
 
     match = re.search(r"^Package library path:\s*(.+)$", output, re.MULTILINE)
     return match.group(1).strip() if match else None
+
+
+def linked_lua_abi(module_path):
+    """Name the Lua ABI a compiled module is linked against, if detectable."""
+    try:
+        result = subprocess.run(
+            ["ldd", str(module_path)],
+            capture_output=True,
+            text=True,
+            timeout=LUA_PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+
+    for line in result.stdout.splitlines():
+        for library, abi in LUA_LIBRARY_ABIS.items():
+            if library in line:
+                return abi
+    return None
+
+
+def lua_interpreter_abi(interpreter):
+    """Name the Lua ABI an interpreter implements, if detectable."""
+    name = Path(interpreter).name
+    if name in LUA_INTERPRETER_ABIS:
+        return LUA_INTERPRETER_ABIS[name]
+    if name != "lua":
+        return None
+
+    # A generic `lua` can point at any version, so ask it before trusting it
+    # with a binding built for a specific ABI.
+    try:
+        result = subprocess.run(
+            [interpreter, "-v"],
+            capture_output=True,
+            text=True,
+            timeout=LUA_PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    output = result.stdout + result.stderr
+    if re.search(r"\bLuaJIT\b", output):
+        return "luajit"
+    match = re.search(r"\bLua\s+(\d+\.\d+)", output)
+    return f"lua{match.group(1)}" if match else None
+
+
+def matching_lua_interpreters(interpreters, binding_abis):
+    """Keep interpreters whose ABI matches a binding, preferring exact names."""
+    if not binding_abis:
+        return list(interpreters)
+
+    exact, generic = [], []
+    for interpreter in interpreters:
+        if lua_interpreter_abi(interpreter) not in binding_abis:
+            continue
+        if Path(interpreter).name == "lua":
+            generic.append(interpreter)
+        else:
+            exact.append(interpreter)
+    return exact + generic
 
 
 def resolve_lua():
@@ -121,24 +202,51 @@ def resolve_lua():
         raise RenderError("no Lua interpreter found; install lua (5.4 preferred)")
 
     tried = []
+    skipped = []
     for cpath in cpath_candidates:
-        if not list(Path(cpath).parent.glob("*cairo*.so")):
+        modules = list(Path(cpath).parent.glob("*cairo*.so"))
+        if not modules:
             continue
-        for interpreter in interpreters:
-            probe = subprocess.run(
-                [
-                    interpreter,
-                    "-e",
-                    f"package.cpath={cpath!r}..';'..package.cpath; require('cairo')",
-                ],
-                capture_output=True,
-                text=True,
+
+        binding_abis = {
+            abi
+            for module in modules
+            if (abi := linked_lua_abi(module)) is not None
+        }
+        candidates = matching_lua_interpreters(interpreters, binding_abis)
+        if not candidates:
+            skipped.append(
+                f"{cpath} links {', '.join(sorted(binding_abis))}"
             )
+            continue
+
+        for interpreter in candidates:
+            try:
+                probe = subprocess.run(
+                    [
+                        interpreter,
+                        "-e",
+                        f"package.cpath={cpath!r}..';'..package.cpath; require('cairo')",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=LUA_PROBE_TIMEOUT,
+                )
+            except (OSError, subprocess.SubprocessError):
+                tried.append(f"{interpreter} + {cpath}")
+                continue
             if probe.returncode == 0:
                 return interpreter, cpath
             tried.append(f"{interpreter} + {cpath}")
 
-    detail = "; ".join(tried) if tried else "no candidate module directory exists"
+    if tried:
+        detail = "; ".join(tried)
+    elif skipped:
+        detail = "no ABI-matching interpreter"
+    else:
+        detail = "no candidate module directory exists"
+    if skipped:
+        detail += f"; skipped: {'; '.join(skipped)}"
     raise RenderError(
         "cannot load Conky's Lua Cairo binding (tried: "
         f"{detail}). Set CONKY_LUA_CPATH to the directory pattern holding "

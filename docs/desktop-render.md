@@ -38,10 +38,14 @@ overlays.
    the stand-in for its ARGB Conky window — then composites them over the
    background in launch order, so later overlays land on top.
 
-Steps 2 and 4 run under a Lua interpreter matching Conky's compiled Cairo
-binding (usually `lua5.4` with `/usr/lib/conky/libcairo.so`). Both are found
-automatically from `conky --version`; set `CONKY_LUA_CPATH` to a `?.so` pattern
-if they live somewhere unusual.
+Steps 2 and 4 run under a Lua interpreter matching the Lua ABI Conky's compiled
+Cairo binding was linked against. The discovery reads the binding's linked Lua
+library (`liblua5.4`, `liblua5.3`, `liblua5.1`, or `libluajit-5.1`) and only
+probes the matching interpreter, so a `lua5.4` interpreter is never pointed at
+a `liblua5.3` binding. Each probe has a short timeout, so a broken binding fails
+instead of hanging the render. Both the interpreter and module directory are
+found automatically from `conky --version`; set `CONKY_LUA_CPATH` to a `?.so`
+pattern if they live somewhere unusual.
 
 ## Window geometry
 

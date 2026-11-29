@@ -1,3 +1,4 @@
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -11,10 +12,212 @@ PRIMARY_MONITOR = {"index": 0, "name": "HDMI-3", "x": 1920, "y": 0,
                    "width": 1920, "height": 1080}
 
 
+def lua_probe_environment(
+    tmp_path, monkeypatch, *, abi, interpreters, fake_run
+):
+    (tmp_path / "libcairo.so").write_bytes(b"")
+    cpath = str(tmp_path / "lib?.so")
+    monkeypatch.setattr(
+        render_desktop, "conky_package_library_path", lambda: str(tmp_path)
+    )
+    monkeypatch.setenv("CONKY_LUA_CPATH", cpath)
+    monkeypatch.setattr(
+        render_desktop.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in interpreters else None,
+    )
+    monkeypatch.setattr(render_desktop, "linked_lua_abi", lambda _module: abi)
+    monkeypatch.setattr(render_desktop.subprocess, "run", fake_run)
+    return cpath
+
+
 @pytest.mark.parametrize("scale", ["nan", "inf", "-inf", "0"])
 def test_main_rejects_nonfinite_or_nonpositive_scale_before_rendering(scale):
     with pytest.raises(render_desktop.RenderError, match="finite number greater than 0"):
         render_desktop.main([f"--scale={scale}"])
+
+
+@pytest.mark.parametrize(
+    "binding_abi,selected",
+    [("lua5.4", "lua5.4"), ("lua5.3", "lua5.3")],
+)
+def test_resolve_lua_skips_interpreters_for_a_different_lua_abi(
+    tmp_path, monkeypatch, binding_abi, selected
+):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(
+            returncode=0 if command[0] == selected else 1, stdout="", stderr=""
+        )
+
+    cpath = lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi=binding_abi,
+        interpreters={"lua5.4", "lua5.3"},
+        fake_run=fake_run,
+    )
+
+    assert render_desktop.resolve_lua() == (selected, cpath)
+    assert [command[0] for command, _kwargs in calls] == [selected]
+    assert all(
+        kwargs["timeout"] == render_desktop.LUA_PROBE_TIMEOUT
+        for _command, kwargs in calls
+    )
+
+
+def test_resolve_lua_continues_after_a_probe_timeout(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command[0])
+        if command[0] == "lua5.4":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    cpath = lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi=None,
+        interpreters={"lua5.4", "lua5.3"},
+        fake_run=fake_run,
+    )
+
+    assert render_desktop.resolve_lua() == ("lua5.3", cpath)
+    assert calls == ["lua5.4", "lua5.3"]
+
+
+def test_resolve_lua_reports_when_every_probe_times_out(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command[0])
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi=None,
+        interpreters={"lua5.4", "lua5.3"},
+        fake_run=fake_run,
+    )
+
+    with pytest.raises(
+        render_desktop.RenderError, match=r"tried: lua5\.4 .*; lua5\.3"
+    ):
+        render_desktop.resolve_lua()
+    assert calls == ["lua5.4", "lua5.3"]
+
+
+def test_resolve_lua_probes_normally_when_the_binding_abi_is_unknown(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command[0])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    cpath = lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi=None,
+        interpreters={"lua5.4", "lua5.3"},
+        fake_run=fake_run,
+    )
+
+    assert render_desktop.resolve_lua() == ("lua5.4", cpath)
+    assert calls == ["lua5.4"]
+
+
+def test_resolve_lua_uses_generic_lua_only_when_its_abi_matches(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command[1:])
+        if command[1] == "-v":
+            return SimpleNamespace(
+                returncode=0, stdout="Lua 5.4.6  Copyright (C) 1994-2023\n",
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    cpath = lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi="lua5.4",
+        interpreters={"lua"},
+        fake_run=fake_run,
+    )
+
+    assert render_desktop.resolve_lua() == ("lua", cpath)
+    assert [arguments[0] for arguments in calls] == ["-v", "-e"]
+
+
+def test_resolve_lua_does_not_probe_a_mismatched_generic_lua(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command[1:])
+        if command[1] == "-v":
+            return SimpleNamespace(
+                returncode=0, stdout="Lua 5.4.6  Copyright (C) 1994-2023\n",
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    lua_probe_environment(
+        tmp_path,
+        monkeypatch,
+        abi="lua5.3",
+        interpreters={"lua"},
+        fake_run=fake_run,
+    )
+
+    with pytest.raises(
+        render_desktop.RenderError, match=r"no ABI-matching interpreter.*skipped"
+    ):
+        render_desktop.resolve_lua()
+    assert [arguments[0] for arguments in calls] == ["-v"]
+
+
+def test_linked_lua_abi_reads_the_dynamic_dependencies(monkeypatch):
+    def fake_run(command, **kwargs):
+        assert command[0] == "ldd"
+        assert kwargs["timeout"] == render_desktop.LUA_PROBE_TIMEOUT
+        return SimpleNamespace(
+            returncode=0,
+            stdout="\tliblua5.3.so.0 => /lib/liblua5.3.so.0 (0x0000)\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(render_desktop.subprocess, "run", fake_run)
+
+    assert render_desktop.linked_lua_abi("libcairo.so") == "lua5.3"
+
+
+def test_linked_lua_abi_fails_gracefully_when_ldd_cannot_help(monkeypatch):
+    monkeypatch.setattr(
+        render_desktop.subprocess,
+        "run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("no ldd")),
+    )
+    assert render_desktop.linked_lua_abi("libcairo.so") is None
+
+    monkeypatch.setattr(
+        render_desktop.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="libc.so.6 => /lib/libc.so.6\n", stderr=""
+        ),
+    )
+    assert render_desktop.linked_lua_abi("libcairo.so") is None
 
 
 def config(**overrides):
