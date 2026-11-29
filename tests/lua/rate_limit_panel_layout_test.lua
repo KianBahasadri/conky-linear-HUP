@@ -7,20 +7,31 @@ local files, accounts, window_counts = {}, {}, {}
 local width, height, now = 608, 532, 120000
 local frame, current_account
 
-local function add_account(provider, label, selected, windows)
+local function add_account(provider, label, selected, windows, used, local_available, cloud_available)
   accounts[#accounts + 1] = label
   window_counts[label] = #windows
   local filename = provider .. '-usage-render.tsv'
-  local rows = files[filename] or {'meta\tok\t1'}
-  rows[#rows + 1] = table.concat({'account', label, 'pro', selected and '1' or '0', '1', '', '0'}, '\t')
+  local rows = {}
+  for line in (files[filename] or 'meta\tok\t1'):gmatch('[^\n]+') do
+    rows[#rows + 1] = line
+  end
+  local account_fields = {'account', label, 'pro', selected and '1' or '0', '1', '', '0'}
+  if local_available or cloud_available then
+    account_fields = {
+      'account', label, 'pro', selected and '1' or '0', '1', '', '0',
+      local_available and '1' or '0', label, tostring(now), tostring(now),
+      '300', 'fresh', cloud_available and '1' or '0', '',
+    }
+  end
+  rows[#rows + 1] = table.concat(account_fields, '\t')
   for _, name in ipairs(windows) do
     local seconds = name == '5h' and 18000 or name == 'monthly' and 2592000 or 604800
     rows[#rows + 1] = table.concat({
       'bar', label, 'pro', selected and '1' or '0', name,
-      '35', '65', '', tostring(now + 3600), '3600', tostring(seconds),
+      tostring(used or 35), '65', '', tostring(now + 3600), '3600', tostring(seconds),
     }, '\t')
   end
-  files[filename] = rows
+  files[filename] = table.concat(rows, '\n')
 end
 
 for index = 1, 8 do
@@ -32,7 +43,6 @@ for index = 1, 2 do
   add_account('gemini', 'gem' .. index, index == 2,
     index == 1 and {'gemini-5h', 'gemini-weekly', 'argon'} or {'gemini-5h', 'gemini-weekly'})
 end
-for name, rows in pairs(files) do files[name] = table.concat(rows, '\n') end
 
 shared.read_file = function(path) return files[path:match('/([^/]+)$')] end
 ui.draw = function(callback) callback({}, width, height) end
@@ -44,7 +54,10 @@ ui.text = function(cr, value, x, y, opts)
     frame.names[value] = (frame.names[value] or 0) + 1
     frame.name_widths[value] = opts and opts.width or 0
   end
-  if value:find(' of ', 1, true) then frame.footer = value end
+  if value:find(' of ', 1, true) then
+    frame.footer = value
+    frame.footers[#frame.footers + 1] = {value = value, x = x}
+  end
   frame.labels[#frame.labels + 1] = {value = value, x = x, y = y}
   return ui.width(cr, value, opts and opts.size)
 end
@@ -64,14 +77,25 @@ ui.rect = function(_, x, y, w, h, color)
     frame.bars[current_account] = bars
   end
 end
-ui.mark = function() return true end
-ui.line_between = function() end
+ui.icon = function(_, name, x, y)
+  frame.icons[#frame.icons + 1] = {name = name, x = x, y = y}
+end
+ui.mark = function(_, key, x, y)
+  frame.marks[#frame.marks + 1] = {key = key, x = x, y = y}
+  return true
+end
+ui.line_between = function(_, x1, y1, x2, y2)
+  frame.lines[#frame.lines + 1] = {x1 = x1, y1 = y1, x2 = x2, y2 = y2}
+end
 local original_time = os.time
 os.time = function() return now end
 local renderer = dofile(root .. '/conky/rate-limit-panel-renderer.lua')(shared, '/fixture')
 
 local function draw()
-  frame = {names = {}, name_widths = {}, labels = {}, bars = {}, selected = {}, rows = {}}
+  frame = {
+    names = {}, name_widths = {}, labels = {}, bars = {}, selected = {}, rows = {},
+    icons = {}, marks = {}, lines = {}, footers = {},
+  }
   current_account = nil
   renderer.draw()
   return frame
@@ -226,36 +250,193 @@ for _, count in ipairs({5, 4, 2, 0, 5}) do
   end
 end
 
--- An overflowing provider pages within its half of the same band, keeping the
--- other column in place and leaving the footer clear.
-set_codex_count(8)
-local seen_codex = {}
-for _ = 1, 2 do
-  local page = draw()
-  assert(page.footer, 'overflowing wide columns must report the visible profiles')
-  assert_filled_columns(page, {[0] = height - 16, [width / 2] = height})
-  for label in pairs(page.names) do
-    if label:match('^cdx') then
-      assert(not seen_codex[label], 'wide pages must not repeat profiles within a cycle')
-      seen_codex[label] = true
+local function reset_fixture()
+  accounts, window_counts, files = {}, {}, {}
+end
+
+local function load_specs(specs)
+  reset_fixture()
+  for _, spec in ipairs(specs) do
+    add_account(string.lower(spec.provider), spec.label, spec.selected or false,
+      spec.windows or {'5h', 'weekly'}, spec.used,
+      spec.local_available, spec.cloud_available)
+  end
+end
+
+local function column_origin(x)
+  return x < width / 2 and 0 or width / 2
+end
+
+local function assert_column_name_alignment(result, label)
+  local origins = {}
+  for _, text in ipairs(result.labels) do
+    if window_counts[text.value] then
+      local column = column_origin(text.x)
+      assert(origins[column] == nil or origins[column] == text.x,
+        label .. ': account names in one column must share an origin: ' .. text.value)
+      origins[column] = text.x
     end
   end
-  for label, bars in pairs(page.bars) do
-    for _, bar in ipairs(bars) do
-      assert(bar.y + bar.h <= ((label:match('^cdx') or label:match('^gem')) and height - 16 or height),
-        'wide quota bars must stay above their column footer')
+end
+
+local function assert_marks_and_rules(result, label)
+  local marks, rules = {}, {}
+  for _, mark in ipairs(result.marks) do
+    local column = column_origin(mark.x)
+    marks[column] = (marks[column] or 0) + 1
+  end
+  for _, line in ipairs(result.lines) do
+    if math.abs(line.x2 - line.x1) > 100 then
+      local column = column_origin(line.x1)
+      rules[column] = (rules[column] or 0) + 1
     end
+  end
+  for column, count in pairs(marks) do
+    assert((rules[column] or 0) == count - 1,
+      label .. ': each distinct provider group boundary needs one rule')
+  end
+end
+
+local function fit_case(label, specs, check)
+  load_specs(specs)
+  local result = draw()
+  assert(#result.footers == 0, label .. ': fitting columns must not paginate')
+  assert_all_accounts(result)
+  assert_filled_columns(result)
+  assert_column_name_alignment(result, label)
+  assert_marks_and_rules(result, label)
+  local paces = 0
+  for _, text in ipairs(result.labels) do
+    if text.value:find('%%') or text.value == '—' then paces = paces + 1 end
+  end
+  assert(paces == #result.marks, label .. ': each provider group keeps one pace readout')
+  if check then check(result) end
+  return result
+end
+
+-- A single Cursor account must share the height with Codex, Gemini, and
+-- OpenCode instead of pinning the later providers to one column.
+fit_case('Cursor versus three providers', {
+  {provider = 'Codex', label = 'cdx1'}, {provider = 'Codex', label = 'cdx2'},
+  {provider = 'Gemini', label = 'gem1', windows = {'gemini-5h', 'gemini-weekly'}},
+  {provider = 'Gemini', label = 'gem2', windows = {'gemini-5h', 'gemini-weekly'}},
+  {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}},
+  {provider = 'OpenCode', label = 'opn1'},
+})
+
+-- A dominant Codex group plus one Cursor account splits Codex rather than
+-- leaving Cursor alone under a full-height column.
+local codex_heavy = {}
+for index = 1, 8 do codex_heavy[#codex_heavy + 1] = {provider = 'Codex', label = 'cdx' .. index} end
+codex_heavy[#codex_heavy + 1] = {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}}
+fit_case('Codex-heavy distribution', codex_heavy, function(result)
+  local rows = {}
+  for _, rect in ipairs(result.rows) do rows[column_origin(rect.x)] = (rows[column_origin(rect.x)] or 0) + 1 end
+  assert(rows[0] == 5 and rows[width / 2] == 4,
+    'Codex-heavy rows must split five and four without premature pagination')
+end)
+
+-- The mirror case keeps Cursor as the dominant split provider.
+local cursor_heavy = {}
+for index = 1, 8 do cursor_heavy[#cursor_heavy + 1] = {provider = 'Cursor', label = 'cur' .. index, windows = {'auto', 'api'}} end
+cursor_heavy[#cursor_heavy + 1] = {provider = 'Codex', label = 'cdx1'}
+cursor_heavy[#cursor_heavy + 1] = {provider = 'Gemini', label = 'gem1', windows = {'gemini-5h', 'gemini-weekly'}}
+cursor_heavy[#cursor_heavy + 1] = {provider = 'OpenCode', label = 'opn1'}
+fit_case('Cursor-heavy distribution', cursor_heavy)
+
+-- Stacked 24px Gemini Pro rows share the band with standard 16px rows.
+fit_case('mixed stacked Gemini rows', {
+  {provider = 'Codex', label = 'cdx1'}, {provider = 'Codex', label = 'cdx2'},
+  {provider = 'Codex', label = 'cdx3'},
+  {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}},
+  {provider = 'Gemini', label = 'gem1',
+    windows = {'gemini-5h', '5h', 'gemini-weekly', 'weekly'}},
+  {provider = 'Gemini', label = 'gem2',
+    windows = {'gemini-5h', '5h', 'gemini-weekly', 'weekly'}},
+})
+
+fit_case('single provider', {
+  {provider = 'Codex', label = 'cdx1'}, {provider = 'Codex', label = 'cdx2'},
+  {provider = 'Codex', label = 'cdx3'},
+})
+local single_account = fit_case('single account', {{provider = 'Codex', label = 'one1'}})
+for _, rect in ipairs(single_account.rows) do
+  assert(rect.x == 0, 'the single account row must stay in the left column')
+end
+
+-- Total height above two bands forces independent pages in both columns.
+local overflow_specs = {}
+for index = 1, 8 do overflow_specs[#overflow_specs + 1] = {provider = 'Codex', label = 'cdx' .. index} end
+for index = 1, 6 do overflow_specs[#overflow_specs + 1] = {provider = 'Cursor', label = 'cur' .. index, windows = {'auto', 'api'}} end
+for index = 1, 2 do overflow_specs[#overflow_specs + 1] = {provider = 'Gemini', label = 'gem' .. index, windows = {'gemini-5h', 'gemini-weekly'}} end
+load_specs(overflow_specs)
+local seen, pages = {}, 0
+for _ = 1, 4 do
+  local page = draw()
+  pages = pages + 1
+  assert(page.footer, 'overflowing wide columns must report the visible profiles')
+  assert(#page.footers == 2, 'both overflowing columns must keep their own footer')
+  assert_filled_columns(page, {[0] = height - 16, [width / 2] = height - 16})
+  local footer_columns = {}
+  for _, footer in ipairs(page.footers) do
+    footer_columns[footer.x <= width / 2 and 0 or width / 2] = true
+  end
+  assert(footer_columns[0] and footer_columns[width / 2], 'each column keeps a footer at its own edge')
+  for account_label, bars in pairs(page.bars) do
+    assert(footer_columns[column_origin(bars[1].x)], 'bars must belong to a footered column: ' .. account_label)
+    for _, bar in ipairs(bars) do
+      assert(bar.y + bar.h <= height - 16, 'wide quota bars must stay above their column footer')
+    end
+  end
+  for account_label, count in pairs(page.names) do
+    assert(count == 1, 'an account must not repeat within one wide page')
+    assert(not seen[account_label], 'wide pages must not repeat accounts within a cycle')
+    seen[account_label] = true
   end
   now = now + 30
+  local complete = true
+  for _, spec in ipairs(overflow_specs) do
+    if not seen[spec.label] then complete = false end
+  end
+  if complete then break end
 end
-for index = 1, 8 do assert(seen_codex['cdx' .. index], 'wide paging must reach every profile') end
+assert(pages == 2, 'two balanced overflow columns need exactly two pages')
+for _, spec in ipairs(overflow_specs) do
+  assert(seen[spec.label], 'wide paging must reach every profile: ' .. spec.label)
+end
 
--- Removing most profiles must retain the wide layout and its full height.
-files['cursor-usage-render.tsv'], files['gemini-usage-render.tsv'] = nil, nil
-set_codex_count(3)
-local sparse = draw()
-assert(not sparse.footer, 'a sparse wide panel must fit')
-assert_filled_columns(sparse)
+-- A split provider still shows its full-provider pace average in both halves.
+local pace_specs = {}
+for index = 1, 8 do
+  pace_specs[#pace_specs + 1] = {
+    provider = 'Codex', label = 'cdx' .. index,
+    windows = {'weekly'}, used = (index - 1) * 10,
+  }
+end
+local pace_result = fit_case('split provider pace', pace_specs)
+local paces_by_column = {}
+for _, text in ipairs(pace_result.labels) do
+  if text.value:find('%%') then paces_by_column[column_origin(text.x)] = text.value end
+end
+local expected_delta = 35 - ((604800 - 3600) / 604800 * 100)
+local expected_pace = string.format('%+.0f%%', expected_delta)
+assert(paces_by_column[0] == expected_pace and paces_by_column[width / 2] == expected_pace,
+  'both halves of a split provider must use the full-provider pace average')
+
+-- Availability icons keep their reserved slots in either column.
+local available = fit_case('availability icons', {
+  {provider = 'Codex', label = 'cdx1', local_available = true},
+  {provider = 'Codex', label = 'cdx2', cloud_available = true},
+  {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}, local_available = true},
+  {provider = 'Cursor', label = 'cur2', windows = {'auto', 'api'}, cloud_available = true},
+})
+local icons_by_column = {}
+for _, icon in ipairs(available.icons) do
+  local column = column_origin(icon.x)
+  icons_by_column[column] = (icons_by_column[column] or 0) + 1
+end
+assert(icons_by_column[0] == 2 and icons_by_column[width / 2] == 2,
+  'local and cloud indicator slots must survive the column assignment')
 
 os.time = original_time
 print('rate-limit-panel responsive layout OK')

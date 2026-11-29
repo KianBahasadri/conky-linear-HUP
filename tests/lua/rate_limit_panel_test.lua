@@ -91,8 +91,129 @@ end
 eq(table.concat(ordered, ','),
   'Codex:ahmad,Codex:bashir,Codex:kian,Codex:sepehr,Gemini:baba,Gemini:kian,Cursor:21kb60,Cursor:kian,Cursor:sepehr,OpenCode:default',
   'accounts within each provider are sorted alphabetically without separating free accounts')
-eq(renderer._test.find_split_point(test_accounts), 6,
-  'Gemini stays at the bottom of the left column and OpenCode on the right')
+
+local plan_columns = renderer._test.plan_columns
+local standard_windows = {{label = '5h'}, {label = 'weekly'}}
+local stacked_gemini_windows = {
+  {label = 'gemini-5h'}, {label = '5h'},
+  {label = 'gemini-weekly'}, {label = 'weekly'},
+}
+local function account(provider, label, windows)
+  return {
+    provider = provider,
+    label = label,
+    plan_type = 'pro',
+    windows = windows or standard_windows,
+  }
+end
+local function column_height(column)
+  local height = 0
+  for _, entry in ipairs(column) do height = height + entry.pitch end
+  return height
+end
+local function column_keys(column)
+  local keys = {}
+  for _, entry in ipairs(column) do
+    keys[#keys + 1] = entry.account.provider .. ':' .. entry.account.label
+  end
+  return table.concat(keys, ',')
+end
+local function plan(accounts)
+  renderer._test.sort_accounts(accounts)
+  local left, right = plan_columns(accounts, 1248, 112)
+  return left, right
+end
+local function assert_wide_fit(left, right, label)
+  eq(column_height(left) <= 112, true, label .. ': the left column must not overflow')
+  eq(column_height(right) <= 112, true, label .. ': the right column must not overflow')
+  eq(math.abs(column_height(left) - column_height(right)) <= 32, true,
+    label .. ': columns must stay within two standard rows of each other')
+end
+
+local mixed_left, mixed_right = plan(test_accounts)
+eq(column_height(mixed_left), 80, 'the four Codex rows plus OpenCode balance the left column')
+eq(column_height(mixed_right), 80, 'Gemini and Cursor balance the right column')
+eq(column_keys(mixed_left),
+  'Codex:ahmad,Codex:bashir,Codex:kian,Codex:sepehr,OpenCode:default',
+  'whole provider groups may share a column without a fixed Gemini split')
+eq(column_keys(mixed_right),
+  'Gemini:baba,Gemini:kian,Cursor:21kb60,Cursor:kian,Cursor:sepehr',
+  'the other whole provider groups fill the right column')
+
+local cursor_small = {
+  account('Cursor', 'only'), account('Codex', 'cdx1'), account('Codex', 'cdx2'),
+  account('Gemini', 'gem1'), account('Gemini', 'gem2'), account('OpenCode', 'oc1'),
+}
+local cursor_left, cursor_right = plan(cursor_small)
+eq(column_height(cursor_left), 48, 'Cursor alone is weighted against three provider groups')
+eq(column_height(cursor_right), 48, 'the Codex/Gemini/OpenCode side balances Cursor')
+eq(column_keys(cursor_left), 'Codex:cdx1,Codex:cdx2,Cursor:only',
+  'the small Cursor group joins the left column instead of squishing the right')
+assert_wide_fit(cursor_left, cursor_right, 'Cursor versus three providers')
+
+local codex_heavy = {}
+for index = 1, 8 do codex_heavy[#codex_heavy + 1] = account('Codex', 'cdx' .. index) end
+codex_heavy[#codex_heavy + 1] = account('Cursor', 'cur1')
+local codex_left, codex_right = plan(codex_heavy)
+eq(column_keys(codex_left), 'Codex:cdx1,Codex:cdx2,Codex:cdx3,Codex:cdx4,Codex:cdx5',
+  'a dominant Codex group splits its first alphabetical half onto the left')
+eq(column_keys(codex_right), 'Codex:cdx6,Codex:cdx7,Codex:cdx8,Cursor:cur1',
+  'the remaining Codex profiles and Cursor fill the right without paging')
+eq(column_height(codex_left), 80, 'the Codex-heavy left column keeps five readable rows')
+eq(column_height(codex_right), 64, 'the Codex-heavy right column keeps four readable rows')
+assert_wide_fit(codex_left, codex_right, 'Codex-heavy distribution')
+
+local cursor_heavy = {}
+for index = 1, 8 do cursor_heavy[#cursor_heavy + 1] = account('Cursor', 'cur' .. index) end
+cursor_heavy[#cursor_heavy + 1] = account('Codex', 'cdx1')
+cursor_heavy[#cursor_heavy + 1] = account('Gemini', 'gem1')
+cursor_heavy[#cursor_heavy + 1] = account('OpenCode', 'oc1')
+local cursor_heavy_left, cursor_heavy_right = plan(cursor_heavy)
+eq(column_keys(cursor_heavy_left),
+  'Codex:cdx1,Cursor:cur4,Cursor:cur5,Cursor:cur6,Cursor:cur7,Cursor:cur8',
+  'a Cursor-heavy panel splits Cursor while keeping Codex on the left')
+eq(cursor_heavy_left[1].account.provider, 'Codex',
+  'the earliest canonical provider stays on the left')
+assert_wide_fit(cursor_heavy_left, cursor_heavy_right, 'Cursor-heavy distribution')
+
+local tall_gemini = {
+  account('Codex', 'cdx1'), account('Codex', 'cdx2'), account('Codex', 'cdx3'),
+  account('Cursor', 'cur1'),
+  account('Gemini', 'gem1', stacked_gemini_windows),
+  account('Gemini', 'gem2', stacked_gemini_windows),
+}
+local tall_left, tall_right = plan(tall_gemini)
+eq(column_height(tall_left), 48, 'three standard Codex rows fill the left half')
+eq(column_height(tall_right), 64, 'two 24px Gemini Pro rows plus Cursor fill the right half')
+local tall_pitches = {}
+for _, entry in ipairs(tall_right) do
+  if entry.account.provider == 'Gemini' then tall_pitches[#tall_pitches + 1] = entry.pitch end
+end
+eq(table.concat(tall_pitches, ','), '24,24', 'stacked Gemini Pro rows keep their taller pitch')
+assert_wide_fit(tall_left, tall_right, 'mixed 24px and 16px rows')
+
+local single_provider = {
+  account('Codex', 'cdx1'), account('Codex', 'cdx2'), account('Codex', 'cdx3'),
+}
+local single_left, single_right = plan(single_provider)
+eq(column_keys(single_left), 'Codex:cdx1,Codex:cdx2', 'a lone provider splits its first half left')
+eq(column_keys(single_right), 'Codex:cdx3', 'a lone provider keeps its second half right')
+eq(column_height(single_left), 32, 'the left half takes the taller share of an odd row count')
+eq(column_height(single_right), 16, 'the right half keeps the remaining readable row')
+
+local single_left_account, single_right_account = plan({account('Codex', 'only')})
+eq(column_keys(single_left_account), 'Codex:only', 'a single account stays cleanly in the left column')
+eq(#single_right_account, 0, 'a single account leaves the right column empty')
+
+local overflow_accounts = {}
+for index = 1, 14 do overflow_accounts[#overflow_accounts + 1] = account('Codex', 'cdx' .. index) end
+for index = 1, 3 do overflow_accounts[#overflow_accounts + 1] = account('Cursor', 'cur' .. index) end
+for index = 1, 2 do overflow_accounts[#overflow_accounts + 1] = account('Gemini', 'gem' .. index) end
+local overflow_left, overflow_right = plan(overflow_accounts)
+eq(column_height(overflow_left) > 112, true, 'true wide overflow keeps the left column paginating')
+eq(column_height(overflow_right) > 112, true, 'true wide overflow keeps the right column paginating')
+eq(column_height(overflow_left) + column_height(overflow_right) - 224, 80,
+  'overflowing columns share only the height that cannot fit in two bands')
 
 local has_filled = renderer._test.account_has_filled_bar
 local normal_acct = { stale = false }

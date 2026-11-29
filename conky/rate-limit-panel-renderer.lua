@@ -972,34 +972,202 @@ return function(shared, repo_root)
     end
   end
 
-  local function find_split_point(accounts)
-    local n = #accounts
-    if n <= 1 then return 1 end
-    -- Gemini follows Codex and stays the last group in the left column.
-    local gemini_last = nil
-    for index = 1, n do
-      if string.lower(accounts[index].provider or '') == 'gemini' then
-        gemini_last = index
+  local standard_row_pitch = 16
+
+  local function build_entries(accounts, pitch_width)
+    local entries = {}
+    for _, account in ipairs(accounts or {}) do
+      local windows = get_row_windows(account)
+      entries[#entries + 1] = {
+        account = account,
+        windows = windows,
+        pitch = account_pitch(pitch_width, account, windows),
+      }
+    end
+    return entries
+  end
+
+  local function group_entries(entries)
+    local groups = {}
+    for _, entry in ipairs(entries) do
+      local provider = entry.account.provider
+      local group = groups[#groups]
+      if not group or group.provider ~= provider then
+        group = {
+          provider = provider,
+          order = #groups + 1,
+          entries = {},
+          height = 0,
+          count = 0,
+        }
+        groups[#groups + 1] = group
+      end
+      group.entries[#group.entries + 1] = entry
+      group.height = group.height + entry.pitch
+      group.count = group.count + 1
+    end
+    return groups
+  end
+
+  local function side_measure(side, groups)
+    local height, count, order_score = 0, 0, 0
+    for order, group in ipairs(groups) do
+      local slice = side[order]
+      if slice then
+        for index = slice.first, slice.last do
+          height = height + group.entries[index].pitch
+        end
+        count = count + slice.last - slice.first + 1
+        order_score = order_score + order
       end
     end
-    if gemini_last and gemini_last < n then
-      return gemini_last
+    return height, count, order_score
+  end
+
+  local function make_candidate(left, right, groups, height)
+    local left_height, left_count, left_order = side_measure(left, groups)
+    local right_height, right_count = side_measure(right, groups)
+    return {
+      left = left,
+      right = right,
+      left_height = left_height,
+      right_height = right_height,
+      left_count = left_count,
+      right_count = right_count,
+      overflow = math.max(0, left_height - height) + math.max(0, right_height - height),
+      imbalance = math.abs(left_height - right_height),
+      row_difference = math.abs(left_count - right_count),
+      left_is_taller = left_height >= right_height,
+      -- Prefer keeping earlier canonical providers in the left column so
+      -- equivalent assignments do not swap sides between refreshes.
+      order_score = left_order,
+    }
+  end
+
+  local function candidate_is_better(candidate, best)
+    if not best then return true end
+    if candidate.overflow ~= best.overflow then return candidate.overflow < best.overflow end
+    if candidate.imbalance ~= best.imbalance then return candidate.imbalance < best.imbalance end
+    if candidate.row_difference ~= best.row_difference then
+      return candidate.row_difference < best.row_difference
     end
-    local target = math.ceil(n / 2)
-    if target < n and accounts[target].provider ~= accounts[target + 1].provider then
-      return target
+    if candidate.left_is_taller ~= best.left_is_taller then return candidate.left_is_taller end
+    if candidate.order_score ~= best.order_score then
+      return candidate.order_score < best.order_score
     end
-    for offset = 1, 3 do
-      local before = target - offset
-      if before >= 1 and before < n and accounts[before].provider ~= accounts[before + 1].provider then
-        return before
+    return false
+  end
+
+  -- A compact subset of providers stays ordered on each side. Enumerating the
+  -- small provider set is exact and avoids splitting a group unnecessarily.
+  local function best_whole_provider_columns(groups, height)
+    local best = nil
+    local combinations = 2 ^ #groups
+    for mask = 1, combinations - 2 do
+      -- The earliest canonical provider stays on the left. Mirror assignments
+      -- have identical height metrics, so this only fixes orientation.
+      if mask % 2 == 1 then
+        local left, right = {}, {}
+        for order = 1, #groups do
+          local bit = math.floor(mask / (2 ^ (order - 1))) % 2
+          local side = bit == 1 and left or right
+          side[order] = {first = 1, last = groups[order].count}
+        end
+        local candidate = make_candidate(left, right, groups, height)
+        if candidate_is_better(candidate, best) then best = candidate end
       end
-      local after = target + offset
-      if after >= 1 and after < n and accounts[after].provider ~= accounts[after + 1].provider then
-        return after
+    end
+    return best
+  end
+
+  local function dominant_group(groups)
+    local dominant = nil
+    for _, group in ipairs(groups) do
+      if not dominant or group.height > dominant.height
+        or (group.height == dominant.height and group.count > dominant.count)
+        or (group.height == dominant.height and group.count == dominant.count
+          and group.order < dominant.order) then
+        dominant = group
       end
     end
-    return target
+    return dominant
+  end
+
+  -- Split one dominant provider into two alphabetically ordered halves while
+  -- assigning the remaining whole groups around it.
+  local function best_split_provider_columns(groups, split_order, height)
+    local split_group = groups[split_order]
+    local other_count = #groups - 1
+    local assignments = 2 ^ other_count
+    local best = nil
+    for split_index = 1, split_group.count - 1 do
+      for assignment = 0, assignments - 1 do
+        local left, right = {}, {}
+        local bit_index = 0
+        for order, group in ipairs(groups) do
+          if order == split_order then
+            left[order] = {first = 1, last = split_index}
+            right[order] = {first = split_index + 1, last = group.count}
+          else
+            local bit = math.floor(assignment / (2 ^ bit_index)) % 2
+            bit_index = bit_index + 1
+            local side = bit == 1 and left or right
+            side[order] = {first = 1, last = group.count}
+          end
+        end
+        -- Keep the earliest canonical provider on the left, even when the
+        -- dominant group being split sits later in the provider order.
+        if not left[1] then left, right = right, left end
+        local candidate = make_candidate(left, right, groups, height)
+        if candidate_is_better(candidate, best) then best = candidate end
+      end
+    end
+    return best
+  end
+
+  local function entries_for_side(side, groups)
+    local entries = {}
+    for order, group in ipairs(groups) do
+      local slice = side[order]
+      if slice then
+        for index = slice.first, slice.last do
+          local entry = group.entries[index]
+          entries[#entries + 1] = {
+            account = entry.account,
+            windows = entry.windows,
+            pitch = entry.pitch,
+          }
+        end
+      end
+    end
+    return entries
+  end
+
+  local function plan_columns(accounts, pitch_width, height)
+    local entries = build_entries(accounts, pitch_width)
+    if #entries == 0 then return {}, {} end
+    local groups = group_entries(entries)
+    if #entries == 1 then
+      return entries_for_side({[1] = {first = 1, last = 1}}, groups), {}
+    end
+
+    local best = best_whole_provider_columns(groups, height)
+    local total_height = 0
+    for _, group in ipairs(groups) do total_height = total_height + group.height end
+
+    local split_needed = #groups == 1 and groups[1].count >= 2
+    if best then
+      if total_height <= 2 * height and best.overflow > 0 then split_needed = true end
+      if best.imbalance > 2 * standard_row_pitch then split_needed = true end
+    end
+
+    if split_needed then
+      local dominant = dominant_group(groups)
+      local split = best_split_provider_columns(groups, dominant.order, height)
+      if candidate_is_better(split, best) then best = split end
+    end
+
+    return entries_for_side(best.left, groups), entries_for_side(best.right, groups)
   end
 
   -- Pace text baseline for a provider group. The logo is centered 4px above it,
@@ -1034,12 +1202,12 @@ return function(shared, repo_root)
       local function span_width(value, bold)
         return ui.width(cr, value, 13.5, false, bold)
       end
-      local function column_name_limit(first, last)
+      local function column_name_limit(column)
         -- Fit the rows in this column. A longer name in the other column
         -- must not leave a gap in front of every bar here.
         local limit = 0
-        for index = first, last do
-          local account = accounts[index]
+        for _, entry in ipairs(column) do
+          local account = entry.account
           local marks = reset_marks(account)
           local text = span_width(account.label, nil)
           if marks ~= '' then text = text + span_width(marks, nil) end
@@ -1048,25 +1216,20 @@ return function(shared, repo_root)
         return limit
       end
       local pitch_width = is_two_col and math.max(880, col_w) or width
-      local windows_for, heights = {}, {}
-      for index, account in ipairs(accounts) do
-        windows_for[index] = get_row_windows(account)
-        heights[index] = account_pitch(pitch_width, account, windows_for[index])
-      end
 
-      local function draw_column(first, last, col_x, col_width, top)
-        if first > last then return end
+      local function draw_column(column, col_x, col_width, top)
+        if #column == 0 then return end
         local narrow = not is_two_col and col_width < 880
         local stacked = narrow and col_width < 560
         local provider_width = col_width < 760 and 56 or 64
-        local name_limit = column_name_limit(first, last)
+        local name_limit = column_name_limit(column)
         local name_width = icon_space + name_limit + name_gap
         local y = top or 0
         local groups = {}
-        for index = first, last do
-          local account = accounts[index]
-          local pitch = heights[index]
-          local wins = windows_for[index]
+        for _, entry in ipairs(column) do
+          local account = entry.account
+          local pitch = entry.pitch
+          local wins = entry.windows
           if ui.row then ui.row(cr, col_x, y, col_width, pitch) end
           local name_baseline = y + 12 + math.max(0, math.floor((pitch - 16) / 2))
           local group = groups[#groups]
@@ -1143,63 +1306,54 @@ return function(shared, repo_root)
           end
         end
         -- One horizontal rule between provider sections. A column with a single provider has none.
-        local is_only_provider = accounts[first].provider == accounts[last].provider
-        if not is_only_provider then
-          local gy, gstart = top or 0, first
-          while gstart <= last do
-            local provider = accounts[gstart].provider
-            local gend, gh = gstart, 0
-            while gend <= last and accounts[gend].provider == provider do
-              gh = gh + heights[gend]
-              gend = gend + 1
-            end
-            gy = gy + gh
-            if gend <= last then
-              ui.line_between(cr, col_x, gy + 0.5, col_x + col_width, gy + 0.5, ui.line, 1)
-            end
-            gstart = gend
-          end
+        for index = 1, #groups - 1 do
+          local gy = groups[index].bottom
+          ui.line_between(cr, col_x, gy + 0.5, col_x + col_width, gy + 0.5, ui.line, 1)
         end
       end
 
-      local function draw_fitted_column(first, last, col_x, col_width)
-        if first > last then return end
+      local function draw_fitted_column(column, col_x, col_width)
+        if #column == 0 then return end
         local pitches = {}
-        for index = first, last do pitches[#pitches + 1] = heights[index] end
+        for _, entry in ipairs(column) do pitches[#pitches + 1] = entry.pitch end
         local page_first, page_last, page = ui.pack(pitches, height, 0)
-        last = first + page_last - 1
-        first = first + page_first - 1
+        local visible = {}
+        for index = page_first, page_last do visible[#visible + 1] = column[index] end
         local used = 0
-        for index = first, last do used = used + heights[index] end
+        for _, entry in ipairs(visible) do used = used + entry.pitch end
         local available = height - (page ~= '' and 16 or 0)
         local spare = math.max(0, available - used)
-        local count = last - first + 1
+        local count = #visible
         -- Distribute whole pixels across the visible rows so both columns
         -- fill their allocation even when profiles change between frames.
-        for index = first, last do
-          local row = index - first
-          heights[index] = heights[index] + math.floor(spare * (row + 1) / count)
-            - math.floor(spare * row / count)
+        for row, entry in ipairs(visible) do
+          entry.pitch = entry.pitch + math.floor(spare * row / count)
+            - math.floor(spare * (row - 1) / count)
         end
-        draw_column(first, last, col_x, col_width)
+        draw_column(visible, col_x, col_width)
         ui.footer(cr, page, col_x + col_width, height)
       end
 
       if is_two_col then
-        local split = find_split_point(accounts)
-        draw_fitted_column(1, split, 0, col_w)
-        draw_fitted_column(split + 1, #accounts, col_w, width - col_w)
+        local left, right = plan_columns(accounts, pitch_width, height)
+        draw_fitted_column(left, 0, col_w)
+        draw_fitted_column(right, col_w, width - col_w)
       else
-        local first, last, page = ui.pack(heights, height, 0)
+        local entries = build_entries(accounts, pitch_width)
+        local pitches = {}
+        for _, entry in ipairs(entries) do pitches[#pitches + 1] = entry.pitch end
+        local first, last, page = ui.pack(pitches, height, 0)
+        local visible = {}
+        for index = first, last do visible[#visible + 1] = entries[index] end
         -- Keep compact narrow rows at the bottom of their allocated region.
         -- The surrounding overlays retain their existing space and positions.
         local top = 0
         if width < 880 and page == '' then
           local used = 0
-          for _, pitch in ipairs(heights) do used = used + pitch end
+          for _, entry in ipairs(visible) do used = used + entry.pitch end
           top = math.max(0, height - used)
         end
-        draw_column(first, last, 0, width, top)
+        draw_column(visible, 0, width, top)
         ui.footer(cr, page, width, height)
       end
     end)
@@ -1219,7 +1373,7 @@ return function(shared, repo_root)
              gemini_duration_columns = gemini_duration_columns,
              account_pitch = account_pitch,
              group_mark_baseline = group_mark_baseline,
-             find_split_point = find_split_point,
+             plan_columns = plan_columns,
              day_start_epoch = day_start_epoch,
              used_before_today = used_before_today,
              read_usage_history = read_usage_history,
