@@ -26,6 +26,7 @@ return function(shared, repo_root, options)
   local stack_gap = options.stack_gap or (12 * scale)
   local text_size, detail_icon, detail_gap = math.max(11, 14 * scale), math.max(12, 16 * scale), math.max(4, 8 * scale)
   local row_height, row_gap = text_size * 1.5, options.row_gap or math.max(4, 8 * scale)
+  local min_row_height, min_row_gap = math.max(detail_icon, text_size + 1), math.max(1, 2 * scale)
   local count = (show_sun and 2 or 0) + (show_uv and 1 or 0) + (show_rain and 1 or 0)
   local details_height = count > 0 and count * row_height + (count - 1) * row_gap or 0
   local tube_scale = options.tube_scale or scale
@@ -137,51 +138,98 @@ return function(shared, repo_root, options)
     return rows
   end
 
-  function component.layout(cr, data)
+  local function fit_details(count, budget, natural_gap)
+    if count == 0 then return row_height, natural_gap, 0 end
+    if count == 1 then
+      local fitted = math.max(1, math.min(row_height, budget))
+      return fitted, natural_gap, fitted
+    end
+    local minimum = count * min_row_height + (count - 1) * min_row_gap
+    if budget >= minimum then
+      local fitted_row = row_height
+      local fitted_gap = math.min(natural_gap, (budget - count * fitted_row) / (count - 1))
+      if fitted_gap < min_row_gap then
+        fitted_gap = min_row_gap
+        fitted_row = (budget - (count - 1) * fitted_gap) / count
+      end
+      return fitted_row, fitted_gap, fitted_row * count + fitted_gap * (count - 1)
+    end
+    -- Keep the icon and text boxes readable, then take any remaining space
+    -- from the inter-row gap.
+    local fitted_row = min_row_height
+    local fitted_gap = math.max(0, (budget - count * fitted_row) / (count - 1))
+    return fitted_row, fitted_gap, fitted_row * count + fitted_gap * (count - 1)
+  end
+
+  function component.layout(cr, data, bounds)
     local rows = detail_rows(data)
     local details_width = 0
     for _, row in ipairs(rows) do
       details_width = math.max(details_width, detail_icon + detail_gap + ui.width(cr, row.value, text_size, true))
     end
     local current_gap = row_gap
+    local current_row_height = row_height
     local count = #rows
     if count > 4 then
-      current_gap = math.max(2 * scale, row_gap - (count - 4) * 2 * scale)
+      current_gap = math.max(min_row_gap, row_gap - (count - 4) * 2 * scale)
     end
-    local current_details_height = count > 0 and (count * row_height + (count - 1) * current_gap) or 0
+    local current_details_height = count > 0 and (count * current_row_height + (count - 1) * current_gap) or 0
     local current_info_height = glyph_size + (count > 0 and (stack_gap + current_details_height) or 0)
+    local current_stack_gap = stack_gap
+    local info_top
+    if bounds and count > 0 then
+      local available = math.max(0, bounds.bottom - bounds.top)
+      local minimum_details = count * min_row_height + (count - 1) * min_row_gap
+      local fitted_stack_gap = math.max(min_row_gap,
+        math.min(stack_gap, available - glyph_size - minimum_details))
+      local details_budget = available - glyph_size - fitted_stack_gap
+      if current_info_height > available then
+        current_row_height, current_gap, current_details_height =
+          fit_details(count, details_budget, current_gap)
+        current_stack_gap = fitted_stack_gap
+        current_info_height = glyph_size + current_stack_gap + current_details_height
+      end
+      info_top = bounds.top + math.max(0, (available - current_info_height) / 2)
+    end
     local info_width = math.max(glyph_size, details_width)
     local width = vertical and math.max(tube_width, info_width) or tube_width + 16 * scale + info_width
     local tube_x, tube_y, info_x, info_y
     if vertical then
       tube_x, info_x = (width - tube_width) / 2, (width - info_width) / 2
-      if placement == 'stack-above' then tube_y, info_y = current_info_height + stack_gap, 0
-      else tube_y, info_y = 0, tube_height + stack_gap end
+      if placement == 'stack-above' then tube_y, info_y = current_info_height + current_stack_gap, 0
+      else tube_y, info_y = 0, tube_height + current_stack_gap end
     else
-      tube_y, info_y = (composition_height - tube_height) / 2, (composition_height - current_info_height) / 2
+      tube_y = (composition_height - tube_height) / 2
+      info_y = info_top and (info_top - padding_y) or (composition_height - current_info_height) / 2
       if placement:sub(1, 4) == 'left' then tube_x, info_x = info_width + 16 * scale, 0
       else tube_x, info_x = 0, tube_width + 16 * scale end
     end
     tube_x, tube_y = padding_x + tube_x, padding_y + tube_y
     info_x, info_y = padding_x + info_x, padding_y + info_y
     return {width = padding_x * 2 + width, height = component.height, rows = rows,
-      row_gap = current_gap,
+      row_height = current_row_height, row_gap = current_gap,
       tube = {x = tube_x, y = tube_y, width = tube_width, height = tube_height},
       info = {x = info_x, y = info_y, width = info_width, height = current_info_height},
       glyph = {x = info_x + (info_width - glyph_size) / 2,
-        y = info_y + (not icon_above and count > 0 and current_details_height + stack_gap or 0),
+        y = info_y + (not icon_above and count > 0 and current_details_height + current_stack_gap or 0),
         width = glyph_size, height = glyph_size},
       details = {x = info_x + (info_width - details_width) / 2,
-        y = info_y + (icon_above and count > 0 and glyph_size + stack_gap or 0),
+        y = info_y + (icon_above and count > 0 and glyph_size + current_stack_gap or 0),
         width = details_width, height = current_details_height}}
   end
 
-  function component.draw(cr, data, x, y)
-    local layout = component.layout(cr, data)
+  function component.draw(cr, data, x, y, window_height, window_width)
+    local bounds
+    if window_height then
+      -- Fit inside the padded window, reserving the bottom line for Stale.
+      bounds = {top = -y + padding_y, bottom = window_height - y - 14}
+    end
+    local layout = component.layout(cr, data, bounds)
+    local center_x = x + (window_width or layout.width) / 2
     if not data.ok then
       local lines = scale < 1 and {'Weather', 'unavailable'} or {'Weather unavailable'}
       for index, text in ipairs(lines) do
-        ui.text(cr, text, x + layout.width / 2, y + component.height / 2 + (index - 1) * 14,
+        ui.text(cr, text, center_x, y + component.height / 2 + (index - 1) * 14,
           {size = scale < 1 and 11 or 13.5, color = ui.muted, align = 'center'})
       end
       return
@@ -206,15 +254,15 @@ return function(shared, repo_root, options)
       ui.icon(cr, data.glyph, x + layout.glyph.x, y + layout.glyph.y, glyph_size, glyph_color)
       for index, row in ipairs(layout.rows) do
         local row_x = x + layout.details.x
-        local row_y = y + layout.details.y + (index - 1) * (row_height + layout.row_gap)
+        local row_y = y + layout.details.y + (index - 1) * (layout.row_height + layout.row_gap)
         local row_color = row.color or ui.muted
-        ui.icon(cr, row.icon, row_x, row_y + (row_height - detail_icon) / 2, detail_icon, row_color)
-        ui.text(cr, row.value, row_x + detail_icon + detail_gap, row_y + row_height / 2 + text_size * 0.32,
+        ui.icon(cr, row.icon, row_x, row_y + (layout.row_height - detail_icon) / 2, detail_icon, row_color)
+        ui.text(cr, row.value, row_x + detail_icon + detail_gap, row_y + layout.row_height / 2 + text_size * 0.32,
           {size = text_size, mono = true, color = row_color})
       end
     end)
     if data.stale then
-      ui.text(cr, 'Stale', x + layout.width / 2, y + component.height - 4,
+      ui.text(cr, 'Stale', center_x, window_height and window_height - 3 or y + component.height - 4,
         {size = 11, color = ui.muted, align = 'center'})
     end
   end

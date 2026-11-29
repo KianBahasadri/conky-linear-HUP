@@ -66,8 +66,12 @@ temperature numbers, ticks, average markers, or enclosing panel. The shipped
 overlay uses half-size graphics and spacing, with minimum text and detail-glyph
 sizes for readability.
 
-The component measures the visible detail rows to size its content and centers
-the weather glyph over the full detail group. Its default placement is
+The component measures the visible detail rows and fits their row pitch and the
+gaps between rows and the weather glyph into the window's bounded bottom-row
+band. Sparse lists stay centered in that band; crowded lists tighten the pitch
+and glyph gap without shrinking the 11px detail text or 12px detail glyphs, so
+all six readings and the `Stale` label remain inside the window. The weather
+glyph centers over the full detail group. Its default placement is
 `right-icon-above`; alternatives are `left-icon-above`, `right-icon-below`,
 `left-icon-below`, `stack-above`, and `stack-below`. Side placements center the
 whole information stack against the thermometer; vertical placements share a

@@ -4,7 +4,7 @@ local shared = dofile(root .. '/conky/renderer-shared.lua')
 local ui = shared.ui
 local factory = dofile(root .. '/conky/thermometer-component.lua')
 local midnight, offset = 1725148800, -14400
-local content, icons, labels, fills, bulbs, text_colors = '', {}, {}, {}, {}, {}
+local content, icons, labels, fills, bulbs, text_colors, texts = '', {}, {}, {}, {}, {}, {}
 shared.read_file = function() return content end
 shared.set_hex = function() end
 ui.group = function(_, _, callback) callback() end
@@ -13,6 +13,8 @@ ui.width = function(_, value, size) return utf8.len(value) * size * 0.6 end
 ui.text = function(_, value, x, y, opts)
   labels[#labels + 1] = tostring(value)
   text_colors[#text_colors + 1] = opts and opts.color
+  texts[#texts + 1] = {value = tostring(value), x = x, y = y,
+    size = opts and opts.size or 15, align = opts and opts.align}
 end
 ui.rect = function(_, x, y, w, h, color) fills[#fills + 1] = {x = x, y = y, w = w, h = h, color = color} end
 ui.circle = function(_, x, y, r, color) bulbs[#bulbs + 1] = {x = x, y = y, r = r, color = color} end
@@ -259,5 +261,128 @@ for _, option in ipairs({'show_sun_times', 'show_uv_index', 'show_rain_chance', 
   assert(not pcall(factory, shared, '/fixture', {[option] = 0}), 'visibility options must require booleans')
 end
 assert(not pcall(factory, shared, '/fixture', {placement = 'close-right'}), 'retired layouts must not be accepted')
+
+-- Shipped geometry: fit every detail combination inside the fixed 120x124
+-- window, including descenders and icon strokes, without moving the tube.
+local window_width, window_height = 120, 124
+local renderer = dofile(root .. '/conky/thermometer-renderer.lua')(shared, '/fixture')
+local shipped = renderer.settings
+local function copy_settings(overrides)
+  local copy = {}
+  for key, value in pairs(shipped) do copy[key] = value end
+  for key, value in pairs(overrides or {}) do copy[key] = value end
+  return copy
+end
+local function text_bounds(record)
+  local width = utf8.len(record.value) * record.size * 0.6
+  local left = record.x
+  if record.align == 'center' then left = left - width / 2
+  elseif record.align == 'right' then left = left - width end
+  return {left = left, right = left + width, top = record.y - record.size * 0.82,
+    bottom = record.y + record.size * 0.22}
+end
+local function icon_bounds(icon)
+  local overhang = icon.size / 24
+  return {left = icon.x - overhang, right = icon.x + icon.size + overhang,
+    top = icon.y - overhang, bottom = icon.y + icon.size + overhang}
+end
+local function union(a, b)
+  return {left = math.min(a.left, b.left), right = math.max(a.right, b.right),
+    top = math.min(a.top, b.top), bottom = math.max(a.bottom, b.bottom)}
+end
+local function fits(box)
+  assert(box.left >= 0.5 and box.right <= window_width - 0.5
+    and box.top >= 0.5 and box.bottom <= window_height - 0.5,
+    'translated drawing extent must fit the fixed window with clearance')
+end
+local function separated(a, b, label)
+  assert(a.bottom <= b.top + 0.001 or b.bottom <= a.top + 0.001,
+    label .. ' drawing extents must not overlap')
+end
+
+fixture(21, 'clear', 7, false, 4.0, 35, false, 150, 55, 'km/h')
+for mask = 0, 31 do
+  local sun, uv, rain = mask % 2 == 1, math.floor(mask / 2) % 2 == 1, math.floor(mask / 4) % 2 == 1
+  local air, wind = math.floor(mask / 8) % 2 == 1, math.floor(mask / 16) % 2 == 1
+  local variant = factory(shared, '/fixture', copy_settings({
+    show_sun_times = sun, show_uv_index = uv, show_rain_chance = rain,
+    show_air_quality = air, show_wind_speed = wind}))
+  local state = variant.read(at_minute(840))
+  local draw_y = window_height - variant.height + 14
+  texts, icons, labels = {}, {}, {}
+  variant.draw({}, state, 0, draw_y, window_height)
+
+  local expected = {}
+  if sun then expected[#expected + 1] = {'sunrise', '6:30 AM'}; expected[#expected + 1] = {'sunset', '7:00 PM'} end
+  if uv then expected[#expected + 1] = {'radiation', 'UV 4'} end
+  if rain then expected[#expected + 1] = {'cloud-rain', '35%'} end
+  if air then expected[#expected + 1] = {'haze', 'AQI 150'} end
+  if wind then expected[#expected + 1] = {'wind', '55 km/h'} end
+  assert(#labels == #expected and #icons == #expected + 1,
+    'every visible reading must keep exactly one label and detail glyph')
+  local rows = {}
+  for index, row in ipairs(expected) do
+    assert(labels[index] == row[2] and icons[index + 1].name == row[1],
+      'detail order and glyph identity must survive every visibility combination')
+    local box = union(text_bounds(texts[index]), icon_bounds(icons[index + 1]))
+    fits(box)
+    rows[#rows + 1] = box
+  end
+  fits(icon_bounds(icons[1]))
+  if #rows > 0 then separated(icon_bounds(icons[1]), rows[1], 'weather glyph and first row') end
+  for index = 2, #rows do separated(rows[index - 1], rows[index], 'adjacent detail rows') end
+end
+
+-- The real renderer translation must keep a crowded stale state and the
+-- unavailable placeholder inside the same fixed window.
+local saved_draw = ui.draw
+local function draw_shipped()
+  texts, icons, labels = {}, {}, {}
+  local saved_time = os.time
+  os.time = function() return at_minute(840) end
+  ui.draw = function(callback) callback({}, window_width, window_height) end
+  local ok, err = pcall(renderer.draw)
+  ui.draw = saved_draw
+  os.time = saved_time
+  assert(ok, err)
+end
+fixture(21, 'rain', 7, true, 8.5, 65, false, 150, 55, 'km/h')
+draw_shipped()
+assert(#labels == 7 and labels[7] == 'Stale' and #icons == 7,
+  'a stale crowded renderer must keep all six readings plus Stale')
+for index, record in ipairs(texts) do fits(text_bounds(record)) end
+for _, icon in ipairs(icons) do fits(icon_bounds(icon)) end
+local stale_box = text_bounds(texts[7])
+local last_row = union(text_bounds(texts[6]), icon_bounds(icons[7]))
+separated(stale_box, last_row, 'Stale label and last detail row')
+assert(stale_box.top > window_height - 13,
+  'Stale label must stay in its reserved bottom line')
+
+fixture('null')
+draw_shipped()
+assert(#labels == 2 and labels[1] == 'Weather' and labels[2] == 'unavailable' and #icons == 0,
+  'unavailable weather must keep its two-line placeholder in the shipped window')
+for _, record in ipairs(texts) do fits(text_bounds(record)) end
+
+-- A single live component must keep its window and tube fixed while data
+-- grows from two rows through all six and back again.
+local live = factory(shared, '/fixture', copy_settings({}))
+local fixed
+for _, sample in ipairs({{0, 0, false, 45, 8}, {4, 35, false, 45, 8},
+    {8.5, 65, false, 150, 55}, {0, 0, true, 45, 8}, {4, 35, false, 150, 55}}) do
+  fixture(21, 'clear', 7, sample[3], sample[1], sample[2], false, sample[4], sample[5], 'km/h')
+  local state = live.read(at_minute(840))
+  local draw_y = window_height - live.height + 14
+  local layout = live.layout({}, state, {top = -draw_y + 12, bottom = window_height - draw_y - 14})
+  texts, icons, labels = {}, {}, {}
+  live.draw({}, state, 0, draw_y, window_height)
+  if not fixed then fixed = layout.tube else
+    assert(layout.tube.x == fixed.x and layout.tube.y == fixed.y
+      and layout.tube.width == fixed.width and layout.tube.height == fixed.height,
+      'live detail transitions must not move or resize the thermometer')
+  end
+  for _, record in ipairs(texts) do fits(text_bounds(record)) end
+  for _, icon in ipairs(icons) do fits(icon_bounds(icon)) end
+end
 
 print('thermometer component: ok')
