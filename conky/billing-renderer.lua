@@ -280,11 +280,12 @@ return function(shared, repo_root)
       local gap = mark_size / 2 + 4
       local badge_y = shared.clamp(y - 10, 0, height - 20)
       local badge_width = ui.width(cr, label, 12, false, 'medium') + 16
-      if x + gap + badge_width <= width - 4 then
-        ui.badge(cr, label, x + gap, badge_y, 'danger')
-      else
-        ui.badge(cr, label, x - gap, badge_y, 'danger', {right = true})
+      local badge_x = x + gap
+      if badge_x + badge_width > width - 4 then
+        badge_x = x - gap - badge_width
       end
+      ui.rect(cr, badge_x, badge_y, badge_width, 20, ui.canvas)
+      ui.badge(cr, label, badge_x, badge_y, 'danger')
     end
     if not plotted then
       ui.text(cr, 'Budget data unavailable', width / 2, height / 2,
