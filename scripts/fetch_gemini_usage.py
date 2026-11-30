@@ -3,7 +3,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -21,6 +23,13 @@ DEFAULT_STATE_DIR = Path.home() / ".gemini" / "antigravity-cli" / "rotate-auth"
 DEFAULT_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com"
 DEFAULT_USER_AGENT = "antigravity/cli/1.4.2"
 DEFAULT_AUTH_REFRESH_TIMEOUT_SECONDS = 30
+KEYRING_TIMEOUT_SECONDS = 10
+MAX_TOKEN_FILE_BYTES = 65536
+ISOLATED_REFRESH_STRIP_ENV = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "GNOME_KEYRING_CONTROL",
+)
 API_VERSION = "v1internal"
 DAY_SECONDS = 24 * 60 * 60
 WEEK_SECONDS = 7 * DAY_SECONDS
@@ -83,7 +92,7 @@ def lookup_keyring_secret(service, username):
         check=False,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=KEYRING_TIMEOUT_SECONDS,
     )
     if result.returncode != 0 or not result.stdout:
         detail = result.stderr.strip()
@@ -92,17 +101,59 @@ def lookup_keyring_secret(service, username):
     return result.stdout
 
 
+def store_keyring_secret(label, service, username, secret):
+    if not shutil.which("secret-tool"):
+        raise RuntimeError("secret-tool is required for Gemini Antigravity credentials")
+    try:
+        result = subprocess.run(
+            [
+                "secret-tool",
+                "store",
+                f"--label={label}",
+                "service",
+                service,
+                "username",
+                username,
+            ],
+            input=secret,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=KEYRING_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            f"secret-tool store timed out after {KEYRING_TIMEOUT_SECONDS}s "
+            f"for service={service} username={username}"
+        ) from error
+    except OSError as error:
+        raise RuntimeError(
+            f"secret-tool store failed for service={service} username={username}: {error}"
+        ) from error
+    if result.returncode != 0:
+        detail = _redact_secrets(result.stderr.strip(), secret)
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"failed to store keyring item service={service} username={username}{suffix}")
+
+
+def _parse_keyring_credentials(raw_text, label):
+    try:
+        raw = json.loads(raw_text)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"invalid Antigravity keyring JSON for {label}: {error}") from error
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"Antigravity keyring item for {label} is not a JSON object")
+    token = raw.get("token")
+    if not isinstance(token, dict) or not isinstance(token.get("access_token"), str) or not token["access_token"].strip():
+        raise RuntimeError(f"Antigravity keyring item for {label} has no token.access_token")
+    return raw
+
+
 def read_auth(label, is_selected):
     service = "gemini" if is_selected else "rotate-antigravity"
     username = "antigravity" if is_selected else label
-    try:
-        raw = json.loads(lookup_keyring_secret(service, username))
-    except json.JSONDecodeError as error:
-        raise RuntimeError(f"invalid Antigravity keyring JSON for {label}: {error}") from error
-
-    token = raw.get("token")
-    if not isinstance(token, dict) or not token.get("access_token"):
-        raise RuntimeError(f"Antigravity keyring item for {label} has no token.access_token")
+    raw = _parse_keyring_credentials(lookup_keyring_secret(service, username), label)
+    token = raw["token"]
     return {
         "label": label,
         "access_token": token["access_token"],
@@ -111,16 +162,76 @@ def read_auth(label, is_selected):
     }
 
 
+def agy_executable():
+    configured = os.environ.get("GEMINI_ANTIGRAVITY_CLI", "").strip()
+    executable = str(Path(configured).expanduser()) if configured else shutil.which("agy")
+    if not executable:
+        raise RuntimeError("agy is required to refresh Gemini credentials")
+    return executable
+
+
+def _redact_secrets(text, *secrets):
+    redacted = text
+    for secret in secrets:
+        if isinstance(secret, str) and secret:
+            redacted = redacted.replace(secret, "[redacted]")
+    return redacted
+
+
+def _write_private_text(path, content):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = -1
+            stream.write(content)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _read_isolated_token_file(path, label):
+    if path.is_symlink() or not path.exists():
+        raise RuntimeError(f"isolated agy refresh for {label} did not leave a credential file")
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"isolated agy credential path for {label} is not a regular file")
+        if info.st_size > MAX_TOKEN_FILE_BYTES:
+            raise RuntimeError(f"isolated agy credential file for {label} exceeded size limit")
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(f"failed to read isolated agy credentials for {label}: {error}") from error
+    return raw_text, _parse_keyring_credentials(raw_text, label)
+
+
+def _isolated_agy_env(temp_home):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ISOLATED_REFRESH_STRIP_ENV
+    }
+    env["HOME"] = str(temp_home)
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={temp_home}/.no-dbus"
+    return env
+
+
+def _ensure_inactive_profile(label):
+    directory = state_dir()
+    profiles = read_profiles(directory / "profiles")
+    if label not in profiles:
+        raise RuntimeError(f"inactive Gemini profile {label} is no longer registered")
+    current = read_current(directory / "current")
+    if current == label:
+        raise RuntimeError(f"inactive Gemini profile {label} became the selected profile")
+
+
 def refresh_selected_auth(label):
     current = read_current(state_dir() / "current")
     if current and current != label:
         raise RuntimeError(f"selected Gemini profile changed from {label} to {current}")
 
-    configured = os.environ.get("GEMINI_ANTIGRAVITY_CLI", "").strip()
-    executable = str(Path(configured).expanduser()) if configured else shutil.which("agy")
-    if not executable:
-        raise RuntimeError("agy is required to refresh the selected Gemini credentials")
-
+    executable = agy_executable()
     timeout = auth_refresh_timeout_seconds()
     log_event(f"account={label} refreshing Gemini credentials through agy")
     try:
@@ -141,6 +252,81 @@ def refresh_selected_auth(label):
         suffix = f": {detail[-500:]}" if detail else ""
         raise RuntimeError(f"agy credential refresh failed with exit code {result.returncode}{suffix}")
     log_event(f"account={label} refreshed Gemini credentials through agy")
+
+
+def refresh_inactive_auth(label):
+    _ensure_inactive_profile(label)
+    before_raw = lookup_keyring_secret("rotate-antigravity", label)
+    before_data = _parse_keyring_credentials(before_raw, label)
+    before_token = before_data["token"]
+    before_access = before_token["access_token"].strip()
+    before_refresh = before_token.get("refresh_token")
+
+    executable = agy_executable()
+    timeout = auth_refresh_timeout_seconds()
+    log_event(f"account={label} refreshing inactive Gemini credentials through isolated agy")
+
+    with tempfile.TemporaryDirectory(prefix="gemini-refresh-") as temp_dir:
+        temp_home = Path(temp_dir)
+        os.chmod(temp_home, 0o700)
+        gemini_dir = temp_home / ".gemini"
+        cli_dir = gemini_dir / "antigravity-cli"
+        gemini_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(gemini_dir, 0o700)
+        cli_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(cli_dir, 0o700)
+        token_path = cli_dir / "antigravity-oauth-token"
+        _write_private_text(token_path, before_raw)
+
+        try:
+            result = subprocess.run(
+                [executable, "models"],
+                check=False,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                env=_isolated_agy_env(temp_home),
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"isolated agy credential refresh timed out after {timeout}s") from error
+        except OSError as error:
+            raise RuntimeError(f"isolated agy credential refresh failed: {error}") from error
+
+        if result.returncode != 0:
+            detail = _redact_secrets(
+                result.stderr.strip() or result.stdout.strip(),
+                before_access,
+                before_refresh,
+            )
+            suffix = f": {detail[-500:]}" if detail else ""
+            raise RuntimeError(
+                f"isolated agy credential refresh failed with exit code {result.returncode}{suffix}"
+            )
+
+        after_raw, after_data = _read_isolated_token_file(token_path, label)
+
+    after_token = after_data["token"]
+    after_access = after_token["access_token"].strip()
+    if after_access == before_access:
+        raise RuntimeError(f"isolated agy refresh for {label} left access_token unchanged")
+    if isinstance(before_refresh, str) and before_refresh.strip():
+        after_refresh = after_token.get("refresh_token")
+        if not isinstance(after_refresh, str) or not after_refresh.strip():
+            raise RuntimeError(f"isolated agy refresh for {label} dropped refresh_token")
+
+    _ensure_inactive_profile(label)
+    current_raw = lookup_keyring_secret("rotate-antigravity", label)
+    if current_raw != before_raw:
+        raise RuntimeError(f"saved Gemini keyring credentials for {label} changed during refresh")
+
+    store_keyring_secret(
+        f"antigravity on gemini ({label})",
+        "rotate-antigravity",
+        label,
+        after_raw,
+    )
+    log_event(f"account={label} refreshed inactive Gemini credentials through isolated agy")
 
 
 def request_json(access_token, method, body):
@@ -408,9 +594,10 @@ def fetch_account(label, is_selected):
         try:
             return fetch_fresh_account(label, is_selected)
         except GeminiAuthError:
-            if not is_selected:
-                raise
-            refresh_selected_auth(label)
+            if is_selected:
+                refresh_selected_auth(label)
+            else:
+                refresh_inactive_auth(label)
             return fetch_fresh_account(label, is_selected)
     except Exception as error:
         cached = read_account_cache(label)

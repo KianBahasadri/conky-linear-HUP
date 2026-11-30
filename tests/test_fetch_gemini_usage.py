@@ -1,18 +1,24 @@
 import json
+import stat
 from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
 
 import fetch_gemini_usage as gemini
 
 
-def credential(token):
+def credential(token, refresh_token="refresh", expiry="2026-06-12T17:07:19-04:00"):
+    token_payload = {
+        "access_token": token,
+        "token_type": "Bearer",
+        "expiry": expiry,
+    }
+    if refresh_token is not None:
+        token_payload["refresh_token"] = refresh_token
     return json.dumps(
         {
-            "token": {
-                "access_token": token,
-                "refresh_token": "refresh",
-                "token_type": "Bearer",
-                "expiry": "2026-06-12T17:07:19-04:00",
-            },
+            "token": token_payload,
             "auth_method": "consumer",
         }
     )
@@ -292,16 +298,76 @@ def test_selected_account_refreshes_through_agy_after_401(monkeypatch):
     )
     monkeypatch.setattr(gemini, "write_account_cache", lambda account: None)
     monkeypatch.setattr(gemini, "refresh_selected_auth", refreshes.append)
+    monkeypatch.setattr(
+        gemini,
+        "refresh_inactive_auth",
+        lambda label: (_ for _ in ()).throw(AssertionError("selected profile must not run inactive refresh")),
+    )
+    monkeypatch.setattr(
+        gemini,
+        "store_keyring_secret",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("selected refresh must not write keyring")),
+    )
 
     account = gemini.fetch_account("kian", True)
 
     assert account["ok"] is True
+    assert not account.get("staleCache")
     assert auth_reads == [("kian", True), ("kian", True)]
     assert refreshes == ["kian"]
 
 
-def test_inactive_account_does_not_refresh_through_agy(monkeypatch, tmp_path):
+def test_inactive_account_refreshes_through_isolated_agy_after_401(monkeypatch, tmp_path):
     monkeypatch.setattr(gemini, "CACHE_DIR", tmp_path)
+    auth_reads = []
+    refreshes = []
+
+    def fake_read_auth(label, selected):
+        auth_reads.append((label, selected))
+        return {"label": label, "access_token": f"token-{len(auth_reads)}"}
+
+    def fake_load_code_assist(auth):
+        if auth["access_token"] == "token-1":
+            raise gemini.GeminiAuthError("HTTP 401")
+        return "project", {"currentTier": {"id": "free-tier"}}
+
+    monkeypatch.setattr(gemini, "read_auth", fake_read_auth)
+    monkeypatch.setattr(gemini, "load_code_assist", fake_load_code_assist)
+    monkeypatch.setattr(gemini, "fetch_quota", lambda auth, project: {})
+    monkeypatch.setattr(
+        gemini,
+        "normalize_windows",
+        lambda payload, *args, **kwargs: [{"label": "gemini-weekly", "usedPercent": 12.0}],
+    )
+    monkeypatch.setattr(
+        gemini,
+        "refresh_selected_auth",
+        lambda label: (_ for _ in ()).throw(AssertionError("inactive profile must not run selected refresh")),
+    )
+    monkeypatch.setattr(gemini, "refresh_inactive_auth", refreshes.append)
+
+    account = gemini.fetch_account("kaindamain", False)
+
+    assert account["ok"] is True
+    assert account["isSelected"] is False
+    assert not account.get("staleCache")
+    assert auth_reads == [("kaindamain", False), ("kaindamain", False)]
+    assert refreshes == ["kaindamain"]
+    assert gemini.read_account_cache("kaindamain")["windows"] == [
+        {"label": "gemini-weekly", "usedPercent": 12.0}
+    ]
+
+
+def test_inactive_account_refresh_failure_preserves_stale_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(gemini, "CACHE_DIR", tmp_path)
+    cached = {
+        "ok": True,
+        "label": "kaindamain",
+        "planType": "free",
+        "isSelected": False,
+        "windows": [{"label": "gemini-weekly", "usedPercent": 35.0}],
+    }
+    gemini.write_account_cache(cached)
     monkeypatch.setattr(gemini, "read_auth", lambda label, selected: {"access_token": "expired"})
     monkeypatch.setattr(
         gemini,
@@ -310,14 +376,17 @@ def test_inactive_account_does_not_refresh_through_agy(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         gemini,
-        "refresh_selected_auth",
-        lambda label: (_ for _ in ()).throw(AssertionError("inactive profile must not be refreshed")),
+        "refresh_inactive_auth",
+        lambda label: (_ for _ in ()).throw(RuntimeError("isolated agy credential refresh timed out after 30s")),
     )
 
-    account = gemini.fetch_account("baba", False)
+    account = gemini.fetch_account("kaindamain", False)
 
-    assert account["ok"] is False
-    assert "HTTP 401" in account["error"]
+    assert account["ok"] is True
+    assert account["isSelected"] is False
+    assert account["staleCache"] is True
+    assert "timed out" in account["error"]
+    assert account["windows"] == cached["windows"]
 
 
 def test_refresh_selected_auth_runs_agy_models(monkeypatch, tmp_path):
@@ -336,3 +405,252 @@ def test_refresh_selected_auth_runs_agy_models(monkeypatch, tmp_path):
 
     assert calls[0][0] == ["/usr/bin/agy", "models"]
     assert calls[0][1]["timeout"] == gemini.DEFAULT_AUTH_REFRESH_TIMEOUT_SECONDS
+
+
+def test_refresh_inactive_auth_isolates_credentials_and_persists_profile(monkeypatch, tmp_path):
+    (tmp_path / "profiles").write_text("kian\nkaindamain\n", encoding="utf-8")
+    (tmp_path / "current").write_text("kian\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_ANTIGRAVITY_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("GEMINI_AUTH_REFRESH_TIMEOUT_SECONDS", "17")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("GNOME_KEYRING_CONTROL", "/run/user/1000/keyring")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    monkeypatch.setattr(gemini.shutil, "which", lambda command: "/usr/bin/agy")
+
+    before_raw = credential("old-access", refresh_token="refresh-1", expiry="2026-06-12T17:07:19-04:00")
+    after_raw = credential("new-access", refresh_token="refresh-1", expiry="2026-06-12T18:07:19-04:00")
+    lookups = []
+    stores = []
+    observed = {}
+
+    def fake_lookup(service, username):
+        lookups.append((service, username))
+        assert service == "rotate-antigravity"
+        assert username == "kaindamain"
+        return before_raw
+
+    def fake_store(label, service, username, secret):
+        stores.append((label, service, username, secret))
+
+    def fake_run(command, **kwargs):
+        env = kwargs["env"]
+        temp_home = Path(env["HOME"])
+        token_path = temp_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        observed["command"] = command
+        observed["timeout"] = kwargs["timeout"]
+        observed["stdin"] = kwargs["stdin"]
+        observed["temp_home"] = temp_home
+        observed["dbus"] = env["DBUS_SESSION_BUS_ADDRESS"]
+        observed["stripped"] = {
+            key: key in env for key in ("DISPLAY", "WAYLAND_DISPLAY", "GNOME_KEYRING_CONTROL")
+        }
+        observed["home_mode"] = stat.S_IMODE(temp_home.stat().st_mode)
+        observed["cli_mode"] = stat.S_IMODE(token_path.parent.stat().st_mode)
+        observed["token_mode"] = stat.S_IMODE(token_path.stat().st_mode)
+        observed["before_written"] = token_path.read_text(encoding="utf-8")
+        token_path.write_text(after_raw, encoding="utf-8")
+        return gemini.subprocess.CompletedProcess(command, 0, stdout="models", stderr="")
+
+    monkeypatch.setattr(gemini, "lookup_keyring_secret", fake_lookup)
+    monkeypatch.setattr(gemini, "store_keyring_secret", fake_store)
+    monkeypatch.setattr(gemini.subprocess, "run", fake_run)
+
+    gemini.refresh_inactive_auth("kaindamain")
+
+    assert observed["command"] == ["/usr/bin/agy", "models"]
+    assert observed["timeout"] == 17
+    assert observed["stdin"] is gemini.subprocess.DEVNULL
+    assert observed["dbus"] == f"unix:path={observed['temp_home']}/.no-dbus"
+    assert observed["stripped"] == {
+        "DISPLAY": False,
+        "WAYLAND_DISPLAY": False,
+        "GNOME_KEYRING_CONTROL": False,
+    }
+    assert observed["home_mode"] == 0o700
+    assert observed["cli_mode"] == 0o700
+    assert observed["token_mode"] == 0o600
+    assert observed["before_written"] == before_raw
+    assert not observed["temp_home"].exists()
+    assert lookups == [
+        ("rotate-antigravity", "kaindamain"),
+        ("rotate-antigravity", "kaindamain"),
+    ]
+    assert stores == [
+        ("antigravity on gemini (kaindamain)", "rotate-antigravity", "kaindamain", after_raw)
+    ]
+    assert (tmp_path / "current").read_text(encoding="utf-8").strip() == "kian"
+
+
+@pytest.mark.parametrize(
+    ("after_payload", "expected_error"),
+    [
+        (credential("same-access", refresh_token="refresh-1"), "unchanged"),
+        (credential("new-access", refresh_token=None), "dropped refresh_token"),
+        ("{not-json", "invalid Antigravity keyring JSON"),
+    ],
+)
+def test_refresh_inactive_auth_rejects_unchanged_or_invalid_result(
+    monkeypatch, tmp_path, after_payload, expected_error
+):
+    (tmp_path / "profiles").write_text("kian\nkaindamain\n", encoding="utf-8")
+    (tmp_path / "current").write_text("kian\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_ANTIGRAVITY_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(gemini.shutil, "which", lambda command: "/usr/bin/agy")
+
+    before_raw = credential("same-access", refresh_token="refresh-1")
+    created_home = []
+    stores = []
+
+    def fake_run(command, **kwargs):
+        temp_home = Path(kwargs["env"]["HOME"])
+        created_home.append(temp_home)
+        token_path = temp_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        token_path.write_text(after_payload, encoding="utf-8")
+        return gemini.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(gemini, "lookup_keyring_secret", lambda s, u: before_raw)
+    monkeypatch.setattr(gemini, "store_keyring_secret", lambda *args: stores.append(args))
+    monkeypatch.setattr(gemini.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match=expected_error):
+        gemini.refresh_inactive_auth("kaindamain")
+
+    assert not stores
+    assert created_home and not created_home[0].exists()
+
+
+def test_refresh_inactive_auth_cleans_up_and_redacts_on_failure_and_timeout(monkeypatch, tmp_path):
+    (tmp_path / "profiles").write_text("kian\nkaindamain\n", encoding="utf-8")
+    (tmp_path / "current").write_text("kian\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_ANTIGRAVITY_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(gemini.shutil, "which", lambda command: "/usr/bin/agy")
+
+    before_raw = credential("secret-access-token", refresh_token="secret-refresh-token")
+    stores = []
+    monkeypatch.setattr(gemini, "lookup_keyring_secret", lambda s, u: before_raw)
+    monkeypatch.setattr(gemini, "store_keyring_secret", lambda *args: stores.append(args))
+
+    homes = []
+
+    def fake_nonzero(command, **kwargs):
+        homes.append(Path(kwargs["env"]["HOME"]))
+        return gemini.subprocess.CompletedProcess(
+            command,
+            1,
+            stdout="",
+            stderr="auth failed for secret-access-token / secret-refresh-token",
+        )
+
+    monkeypatch.setattr(gemini.subprocess, "run", fake_nonzero)
+    with pytest.raises(RuntimeError) as error_info:
+        gemini.refresh_inactive_auth("kaindamain")
+    assert "exit code 1" in str(error_info.value)
+    assert "secret-access-token" not in str(error_info.value)
+    assert "secret-refresh-token" not in str(error_info.value)
+    assert not homes[-1].exists()
+    assert not stores
+
+    def fake_timeout(command, **kwargs):
+        homes.append(Path(kwargs["env"]["HOME"]))
+        raise gemini.subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(gemini.subprocess, "run", fake_timeout)
+    with pytest.raises(RuntimeError, match="timed out"):
+        gemini.refresh_inactive_auth("kaindamain")
+    assert not homes[-1].exists()
+    assert not stores
+
+    def fake_delete_token(command, **kwargs):
+        temp_home = Path(kwargs["env"]["HOME"])
+        homes.append(temp_home)
+        (temp_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").unlink()
+        return gemini.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(gemini.subprocess, "run", fake_delete_token)
+    with pytest.raises(RuntimeError, match="did not leave a credential file"):
+        gemini.refresh_inactive_auth("kaindamain")
+    assert not homes[-1].exists()
+    assert not stores
+
+
+@pytest.mark.parametrize("mutation", ["became_current", "removed_profile", "keyring_changed"])
+def test_refresh_inactive_auth_aborts_on_concurrent_change(monkeypatch, tmp_path, mutation):
+    (tmp_path / "profiles").write_text("kian\nkaindamain\n", encoding="utf-8")
+    (tmp_path / "current").write_text("kian\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_ANTIGRAVITY_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(gemini.shutil, "which", lambda command: "/usr/bin/agy")
+
+    before_raw = credential("old-access", refresh_token="refresh-1")
+    newer_raw = credential("newer-concurrent-access", refresh_token="refresh-2")
+    after_raw = credential("isolated-new-access", refresh_token="refresh-1")
+    keyring_value = [before_raw]
+    stores = []
+
+    def fake_run(command, **kwargs):
+        temp_home = Path(kwargs["env"]["HOME"])
+        token_path = temp_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        token_path.write_text(after_raw, encoding="utf-8")
+        if mutation == "became_current":
+            (tmp_path / "current").write_text("kaindamain\n", encoding="utf-8")
+        elif mutation == "removed_profile":
+            (tmp_path / "profiles").write_text("kian\n", encoding="utf-8")
+        elif mutation == "keyring_changed":
+            keyring_value[0] = newer_raw
+        return gemini.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(gemini, "lookup_keyring_secret", lambda s, u: keyring_value[0])
+    monkeypatch.setattr(gemini, "store_keyring_secret", lambda *args: stores.append(args))
+    monkeypatch.setattr(gemini.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError):
+        gemini.refresh_inactive_auth("kaindamain")
+
+    assert not stores
+
+
+def test_store_keyring_secret_uses_stdin_and_redacts_errors(monkeypatch):
+    monkeypatch.setattr(gemini.shutil, "which", lambda command: "/usr/bin/secret-tool")
+    secret = credential("super-secret-token")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return gemini.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(gemini.subprocess, "run", fake_run)
+
+    gemini.store_keyring_secret(
+        "antigravity on gemini (kaindamain)",
+        "rotate-antigravity",
+        "kaindamain",
+        secret,
+    )
+
+    command, kwargs = calls[0]
+    assert command == [
+        "secret-tool",
+        "store",
+        "--label=antigravity on gemini (kaindamain)",
+        "service",
+        "rotate-antigravity",
+        "username",
+        "kaindamain",
+    ]
+    assert all(secret not in part for part in command)
+    assert kwargs["input"] == secret
+    assert kwargs["timeout"] == gemini.KEYRING_TIMEOUT_SECONDS
+
+    monkeypatch.setattr(
+        gemini.subprocess,
+        "run",
+        lambda cmd, **kw: gemini.subprocess.CompletedProcess(cmd, 1, stdout="", stderr=f"bad: {secret}"),
+    )
+    with pytest.raises(RuntimeError) as error_info:
+        gemini.store_keyring_secret(
+            "antigravity on gemini (kaindamain)",
+            "rotate-antigravity",
+            "kaindamain",
+            secret,
+        )
+    assert "super-secret-token" not in str(error_info.value)
