@@ -66,7 +66,6 @@ def retain_cached_usage(account, cached):
 
 def fetch_accounts(provider, profiles, cache_path, read_auth, fetch_account):
     previous = read_cached_accounts(cache_path)
-    discovered_at = int(time.time())
     groups = {}
     for label, path, selected in profiles:
         auth = None
@@ -98,10 +97,8 @@ def fetch_accounts(provider, profiles, cache_path, read_auth, fetch_account):
         account = {
             "provider": provider, "accountId": account_id, "aliases": aliases,
             "label": label, "isSelected": selected and auth is not None,
-            "localAvailable": auth is not None, "cloudAvailable": False,
             "localProfiles": aliases if auth is not None else [],
             "selectedLocalProfile": profile if selected and auth is not None else None,
-            "availabilityGeneratedAt": discovered_at,
             "ok": result["ok"], "error": result.get("error", ""),
             "windows": result.get("windows", []), "planType": result.get("planType", ""),
             "usageSource": "local", "observedAt": observed_at,

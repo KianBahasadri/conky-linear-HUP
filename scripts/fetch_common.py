@@ -172,16 +172,13 @@ def usage_render_tsv(output):
                     escape_tsv(account.get("error", "")),
                     "1" if account.get("staleCache") else "0",
                     *([
-                        "1" if account.get("localAvailable") is True else "0",
                         escape_tsv(account["accountId"]),
-                        str(account.get("availabilityGeneratedAt", 0)),
                         str(account.get("observedAt") or 0),
                         str(account.get("maxAgeSeconds", 300)),
                         escape_tsv(account.get("freshness", "unknown")),
-                        "1" if account.get("cloudAvailable") is True else "0",
                         "" if account.get("rateLimitResetsAvailable") is None
                         else str(int(account["rateLimitResetsAvailable"])),
-                    ] if account.get("accountId") and "localAvailable" in account else []),
+                    ] if account.get("accountId") and "freshness" in account else []),
                 ]
             )
         )
@@ -231,7 +228,7 @@ def flatten_bars(accounts):
                     "ok": account.get("ok", False),
                     **({"accountId": account["accountId"],
                         "sourceName": window.get("sourceName", "")}
-                       if account.get("accountId") and "localAvailable" in account else {}),
+                       if account.get("accountId") and "freshness" in account else {}),
                 }
             )
     return bars
@@ -394,7 +391,7 @@ def _usage_observations(provider, output, observed_at, existing):
     for account in output.get("accounts") or []:
         if not account.get("ok") or account.get("staleCache"):
             continue
-        label = str((account.get("accountId") if "localAvailable" in account else None)
+        label = str((account.get("accountId") if "freshness" in account else None)
                     or account.get("label") or "")
         if not label:
             continue

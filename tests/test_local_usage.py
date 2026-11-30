@@ -103,13 +103,16 @@ def test_main_polls_each_saved_account_once_and_updates_the_panel(fetcher, monke
     assert work["accountId"] == identity
     assert work["aliases"] == ["work", "work-copy"]
     assert work["usageSource"] == "local" and work["freshness"] == "fresh"
-    assert work["localAvailable"] and not work["cloudAvailable"]
-    assert work["availabilityGeneratedAt"] >= now and work["observedAt"] >= now
+    assert work["observedAt"] >= now
+    for key in ("localAvailable", "cloudAvailable", "availabilityGeneratedAt"):
+        assert key not in work
     assert output["bars"][-1]["accountId"] == identity
     assert output["bars"][-1]["usedPercent"] == 30
     fields = module.RENDER_PATH.read_text().splitlines()[2].split("\t")
-    assert fields[7:9] == ["1", identity]
-    assert fields[12:] == ["fresh", "0", "2" if module is codex else ""]
+    assert len(fields) == 12
+    assert fields[7] == identity
+    assert int(fields[8]) >= now
+    assert fields[9:12] == ["300", "fresh", "2" if module is codex else ""]
     history = common.load_usage_history(module.CACHE_DIR / common.RATE_LIMIT_USAGE_HISTORY_NAME)
     assert any(sample["provider"] == provider and sample["account"] == identity for sample in history)
     assert "fixture-token" not in module.OUTPUT_PATH.read_text()
@@ -139,7 +142,8 @@ def test_failed_poll_keeps_matching_cached_windows(fetcher, monkeypatch):
     output = json.loads(module.OUTPUT_PATH.read_text())
     account, = output["accounts"]
     assert not account["ok"] and account["staleCache"] and account["freshness"] == "stale"
-    assert account["localAvailable"] and not account["cloudAvailable"]
+    for key in ("localAvailable", "cloudAvailable", "availabilityGeneratedAt"):
+        assert key not in account
     assert account["windows"] == cached["windows"]
     assert account["observedAt"] == cached["observedAt"]
     assert account["planType"] == "pro"

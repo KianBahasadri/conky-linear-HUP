@@ -7,7 +7,7 @@ local files, accounts, window_counts = {}, {}, {}
 local width, height, now = 608, 532, 120000
 local frame, current_account
 
-local function add_account(provider, label, selected, windows, used, local_available, cloud_available)
+local function add_account(provider, label, selected, windows, used)
   accounts[#accounts + 1] = label
   window_counts[label] = #windows
   local filename = provider .. '-usage-render.tsv'
@@ -15,15 +15,10 @@ local function add_account(provider, label, selected, windows, used, local_avail
   for line in (files[filename] or 'meta\tok\t1'):gmatch('[^\n]+') do
     rows[#rows + 1] = line
   end
-  local account_fields = {'account', label, 'pro', selected and '1' or '0', '1', '', '0'}
-  if local_available or cloud_available then
-    account_fields = {
-      'account', label, 'pro', selected and '1' or '0', '1', '', '0',
-      local_available and '1' or '0', label, tostring(now), tostring(now),
-      '300', 'fresh', cloud_available and '1' or '0', '',
-    }
-  end
-  rows[#rows + 1] = table.concat(account_fields, '\t')
+  rows[#rows + 1] = table.concat({
+    'account', label, 'pro', selected and '1' or '0', '1', '', '0',
+    label, tostring(now), '300', 'fresh', '',
+  }, '\t')
   for _, name in ipairs(windows) do
     local seconds = name == '5h' and 18000 or name == 'monthly' and 2592000 or 604800
     rows[#rows + 1] = table.concat({
@@ -102,6 +97,7 @@ local function draw()
 end
 
 local function assert_all_accounts(result)
+  assert(#result.icons == 0, 'availability icons are retired')
   for _, label in ipairs(accounts) do
     assert(result.names[label] == 1, 'each account must be drawn exactly once: ' .. label)
     local expected = ui.width(nil, 'cdx1', 13.5)
@@ -258,8 +254,7 @@ local function load_specs(specs)
   reset_fixture()
   for _, spec in ipairs(specs) do
     add_account(string.lower(spec.provider), spec.label, spec.selected or false,
-      spec.windows or {'5h', 'weekly'}, spec.used,
-      spec.local_available, spec.cloud_available)
+      spec.windows or {'5h', 'weekly'}, spec.used)
   end
 end
 
@@ -269,12 +264,16 @@ end
 
 local function assert_column_name_alignment(result, label)
   local origins = {}
+  local col_w = width >= 1200 and math.floor(width / 2) or width
+  local provider_width = col_w < 760 and 56 or 64
   for _, text in ipairs(result.labels) do
     if window_counts[text.value] then
       local column = column_origin(text.x)
       assert(origins[column] == nil or origins[column] == text.x,
         label .. ': account names in one column must share an origin: ' .. text.value)
       origins[column] = text.x
+      assert(text.x == column + provider_width,
+        label .. ': account names must sit flush after the provider gutter')
     end
   end
 end
@@ -423,20 +422,21 @@ local expected_pace = string.format('%+.0f%%', expected_delta)
 assert(paces_by_column[0] == expected_pace and paces_by_column[width / 2] == expected_pace,
   'both halves of a split provider must use the full-provider pace average')
 
--- Availability icons keep their reserved slots in either column.
-local available = fit_case('availability icons', {
-  {provider = 'Codex', label = 'cdx1', local_available = true},
-  {provider = 'Codex', label = 'cdx2', cloud_available = true},
-  {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}, local_available = true},
-  {provider = 'Cursor', label = 'cur2', windows = {'auto', 'api'}, cloud_available = true},
+-- Names sit flush after the provider gutter in both columns with no icons.
+local flush = fit_case('flush names without icons', {
+  {provider = 'Codex', label = 'cdx1'},
+  {provider = 'Codex', label = 'cdx2'},
+  {provider = 'Cursor', label = 'cur1', windows = {'auto', 'api'}},
+  {provider = 'Cursor', label = 'cur2', windows = {'auto', 'api'}},
 })
-local icons_by_column = {}
-for _, icon in ipairs(available.icons) do
-  local column = column_origin(icon.x)
-  icons_by_column[column] = (icons_by_column[column] or 0) + 1
+local flush_columns = {}
+for _, text in ipairs(flush.labels) do
+  if window_counts[text.value] then
+    flush_columns[column_origin(text.x)] = true
+  end
 end
-assert(icons_by_column[0] == 2 and icons_by_column[width / 2] == 2,
-  'local and cloud indicator slots must survive the column assignment')
+assert(flush_columns[0] and flush_columns[width / 2],
+  'flush names must remain covered in both columns')
 
 os.time = original_time
 print('rate-limit-panel responsive layout OK')

@@ -12,17 +12,14 @@ keeping the time cohesive and bar lengths uniform.
 Pool-distinguishing labels (like `Auto`, `API`, `Reserve`, or `Argon`) flank
 on the left. Standard interval windows (`5h`, `7d`, `Month`) omit the leading label so
 bars start directly beside the account name.
-Codex and Cursor show a computer icon beside each readable local login with an
-access token. The icon appears on selected and unselected rows and expires
-300 seconds after the last availability check. Quota can be stale while the
-login icon is still visible.
-Every row reserves two 14px icon slots, so names share a left edge regardless of
-which icons are shown. A known banked-reset count is one apostrophe per reset
-immediately after that account name. Zero and unknown counts add none. Each column's name area is the widest name-plus-apostrophe span in that column,
+Every row starts its account name at the same left edge, directly after the
+provider gutter. A known banked-reset count is one apostrophe per reset
+immediately after that account name. Zero and unknown counts add none. Each
+column's name area is the widest name-plus-apostrophe span in that column,
 so a gap that every row in the column would share is closed. A shorter name or
 fewer apostrophes keeps only its own difference, and that column's bars stay on
-one origin. Names still ellipsize
-within the width left after their own apostrophes.
+one origin. Names still ellipsize within the width left after their own
+apostrophes.
 A single horizontal rule separates provider sections in a column. A column with only one provider has no rule. Wide panels use a fixed 112px-high band aligned with the neighboring billing map, retaining two columns regardless of account count. Provider groups are assigned to the column that keeps both sides balanced by actual row pitch, including taller stacked Gemini Pro rows. A dominant provider splits its alphabetically sorted rows across both columns when leaving it whole would squish one side or force paging while the other has spare room. The earliest canonical provider stays on the left, and equal balances keep a stable assignment across refreshes. Each column redistributes its row spacing to fill that band when profiles are added or removed, including during cache refreshes. Rows keep their minimum readable pitch; an overflowing column reserves a 16px footer and rotates through its own pages within the same band. Provider identity does not determine bar color. Shared typography, colors, and
 overflow are owned by the [Desktop design system](design-system.md).
 
@@ -72,15 +69,14 @@ that CLI's `auth.json`. For auth file and directory overrides, see
 [Configuration](configuration.md#rate-limit-panel).
 
 Codex's account ID and Cursor's access-token subject are hashed to preserve
-account identity across aliases, token rotation, and the transition from the
-retired account snapshot. Each identity has one row, one quota poll, and one
-contribution to provider pace. The poll uses the selected alias or the first
-saved alias. Credentials with no account identifier use their profile name.
-The current local profiles determine which rows appear.
+account identity across aliases and token rotation. Each identity has one row,
+one quota poll, and one contribution to provider pace. The poll uses the
+selected alias or the first saved alias. Credentials with no account identifier
+use their profile name. The current local profiles determine which rows appear.
 
 Fresh measurements keep the provider-reported plan tier and reset times.
 Failed polls reuse the last measured windows when the account identity matches.
-The render cache carries availability and observation timestamps independently.
+The render cache carries the observation timestamp.
 Quota older than 300 seconds or past its reset is stale and contributes neither
 pace ticks nor the provider average. See
 [Expired credentials and stale cache](expired-credentials.md).
@@ -141,7 +137,7 @@ pace ticks nor the provider average. See
 ## Adaptive polling
 
 - Each active rate-limit fetcher (Codex, Cursor, Gemini, OpenCode) repolls adaptively instead of on a fixed cadence.
-- After every fetch the loop fingerprints the meaningful usage state in that fetcher's `cache/*-usage-render.tsv`: the `meta`/`updatedAt` row is dropped, and time-derived bar columns (`resetsAt`, `resetAtEpoch`, `resetAfterSeconds`) and account availability/measurement capture timestamps are blanked. Usage, availability, selection, freshness/error and account/window structure changes still affect the fingerprint.
+- After every fetch the loop fingerprints the meaningful usage state in that fetcher's `cache/*-usage-render.tsv`: the `meta`/`updatedAt` row is dropped, and time-derived bar columns (`resetsAt`, `resetAtEpoch`, `resetAfterSeconds`) and the account observation timestamp are blanked. Usage, selection, freshness/error and account/window structure changes still affect the fingerprint.
 - When the fingerprint changes, the loop records the change time in `cache/*-usage-render.tsv.last_change` and uses `RATE_LIMIT_CHANGED_INTERVAL` (default `60`s). It keeps that short interval for any subsequent poll whose last change is still within `RATE_LIMIT_RECENT_CHANGE_WINDOW` (default `600`s / 10 minutes), even if the latest poll itself was unchanged. After the window expires with no further changes, it backs off to `RATE_LIMIT_UNCHANGED_INTERVAL` (default `300`s).
 - The fingerprint is stored as `cache/*-usage-render.tsv.fingerprint`. Both the fingerprint and last-change files persist across overlay restarts; a restart does not force a short interval unless usage actually changed or a prior change is still inside the recent-change window.
 

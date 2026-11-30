@@ -27,17 +27,6 @@ return function(shared, repo_root)
     return false
   end
 
-  local function availability_is_fresh(account)
-    local generated = account.availability_generated_at or 0
-    local age = os.time() - generated
-    return generated > 0 and age >= 0 and age <= 300
-  end
-  local function account_is_local(account)
-    return account.local_available == true and availability_is_fresh(account)
-  end
-  local function account_is_cloud(account)
-    return account.cloud_available == true and availability_is_fresh(account)
-  end
   local function seconds_until_reset(window)
     if window.reset_at_epoch and window.reset_at_epoch > 0 then
       return math.max(0, window.reset_at_epoch - os.time())
@@ -161,7 +150,7 @@ return function(shared, repo_root)
         end
       elseif row_type == 'account' then
         local label = fields[2] or ''
-        local key = fields[9] ~= nil and fields[9] ~= '' and fields[9] or label
+        local key = fields[8] ~= nil and fields[8] ~= '' and fields[8] or label
         if label ~= '' and not account_index[key] then
           account_index[key] = {
             label = label,
@@ -171,14 +160,11 @@ return function(shared, repo_root)
             ok = fields[5] == '1',
             error = fields[6] or '',
             stale = fields[7] == '1',
-            local_available = fields[8] == '1',
-            account_id = fields[9],
-            availability_generated_at = tonumber(fields[10]),
-            observed_at = tonumber(fields[11]),
-            max_age_seconds = tonumber(fields[12]),
-            freshness = fields[13],
-            cloud_available = fields[14] == '1',
-            resets_available = banked_resets(fields[15]),
+            account_id = fields[8],
+            observed_at = tonumber(fields[9]),
+            max_age_seconds = tonumber(fields[10]),
+            freshness = fields[11],
+            resets_available = banked_resets(fields[12]),
             windows = {},
           }
           table.insert(usage.accounts, account_index[key])
@@ -303,11 +289,8 @@ return function(shared, repo_root)
           provider = 'Codex',
           plan_type = shared.json_string(object, 'planType', ''),
           is_selected = shared.json_boolean(object, 'isSelected', false),
-          local_available = shared.json_boolean(object, 'localAvailable', false),
-          cloud_available = shared.json_boolean(object, 'cloudAvailable', false),
-          account_id = shared.json_boolean(object, 'localAvailable', nil) ~= nil
+          account_id = shared.json_string(object, 'freshness', nil) ~= nil
             and shared.json_string(object, 'accountId', nil) or nil,
-          availability_generated_at = shared.json_number(object, 'availabilityGeneratedAt', 0),
           observed_at = shared.json_number(object, 'observedAt', 0),
           max_age_seconds = shared.json_number(object, 'maxAgeSeconds', 300),
           freshness = shared.json_string(object, 'freshness', nil),
@@ -1192,7 +1175,6 @@ return function(shared, repo_root)
       -- Zero and unknown counts add none. The name area is the widest of those
       -- name-plus-apostrophe spans, so a gap every row would share is closed
       -- and a shorter name or fewer apostrophes keeps only its own difference.
-      local icon_space = 28
       local name_gap = 4
       local function reset_marks(account)
         local count = account.resets_available
@@ -1223,7 +1205,7 @@ return function(shared, repo_root)
         local stacked = narrow and col_width < 560
         local provider_width = col_width < 760 and 56 or 64
         local name_limit = column_name_limit(column)
-        local name_width = icon_space + name_limit + name_gap
+        local name_width = name_limit + name_gap
         local y = top or 0
         local groups = {}
         for _, entry in ipairs(column) do
@@ -1241,18 +1223,12 @@ return function(shared, repo_root)
           local has_filled_bar = account_has_filled_bar(account, wins)
           local name_color = has_filled_bar and ui.danger or ui.ink
           local name_x = col_x + provider_width
-          if account_is_local(account) then
-            ui.icon(cr, 'monitor', name_x, name_baseline - 10, 11, ui.muted)
-          end
-          if account_is_cloud(account) then
-            ui.icon(cr, 'cloud', name_x + 14, name_baseline - 10, 11, ui.muted)
-          end
           local marks_text = reset_marks(account)
           local marks_width = marks_text ~= '' and span_width(marks_text, nil) or 0
-          local name_advance = ui.text(cr, account.label, name_x + icon_space, name_baseline,
+          local name_advance = ui.text(cr, account.label, name_x, name_baseline,
             {size = 13.5, color = name_color, width = math.max(0, name_limit - marks_width)})
           if marks_text ~= '' then
-            ui.text(cr, marks_text, name_x + icon_space + name_advance, name_baseline,
+            ui.text(cr, marks_text, name_x + name_advance, name_baseline,
               {size = 13.5, color = name_color})
           end
           local x = col_x + provider_width + name_width
@@ -1367,8 +1343,7 @@ return function(shared, repo_root)
 
   return {draw = draw, height_spacer = height_spacer,
     _test = {read_ai_usage = read_ai_usage, sort_accounts = sort_accounts,
-             account_is_local = account_is_local, account_is_stale = account_is_stale,
-             account_is_cloud = account_is_cloud,
+             account_is_stale = account_is_stale,
              account_has_filled_bar = account_has_filled_bar,
              gemini_duration_columns = gemini_duration_columns,
              account_pitch = account_pitch,

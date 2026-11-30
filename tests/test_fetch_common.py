@@ -145,6 +145,43 @@ def test_legacy_provider_id_is_not_the_managed_account_contract():
     assert len(line.split("\t")) == 7
 
 
+def test_managed_account_emits_the_extended_twelve_column_row():
+    identity = "a" * 64
+    account = {
+        "label": "work",
+        "planType": "pro",
+        "isSelected": False,
+        "ok": True,
+        "error": "",
+        "staleCache": False,
+        "accountId": identity,
+        "observedAt": 1_700_000_000,
+        "maxAgeSeconds": 300,
+        "freshness": "fresh",
+        "rateLimitResetsAvailable": 2,
+        "windows": [
+            {
+                "label": "weekly",
+                "sourceName": "codex/secondary",
+                "usedPercent": 30,
+                "remainingPercent": 70,
+                "resetAtEpoch": 1_700_500_000,
+                "resetAfterSeconds": 500_000,
+                "windowSeconds": 604_800,
+            }
+        ],
+    }
+
+    line = common.usage_render_tsv({"accounts": [account]}).splitlines()[1]
+    assert line.split("\t") == [
+        "account", "work", "pro", "0", "1", "", "0",
+        identity, "1700000000", "300", "fresh", "2",
+    ]
+    bar, = common.flatten_bars([account])
+    assert bar["accountId"] == identity
+    assert bar["sourceName"] == "codex/secondary"
+
+
 def test_load_env_strips_quotes_and_preserves_existing(monkeypatch, tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_text(
