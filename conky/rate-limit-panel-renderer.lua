@@ -121,6 +121,51 @@ return function(shared, repo_root)
     return nil
   end
 
+  local default_account_columns = {
+    label = 2,
+    planType = 3,
+    isSelected = 4,
+    ok = 5,
+    error = 6,
+    staleCache = 7,
+    accountId = 8,
+    observedAt = 9,
+    maxAgeSeconds = 10,
+    freshness = 11,
+    rateLimitResetsAvailable = 12,
+  }
+  local default_bar_columns = {
+    account = 2,
+    planType = 3,
+    isSelected = 4,
+    window = 5,
+    usedPercent = 6,
+    remainingPercent = 7,
+    resetsAt = 8,
+    resetAtEpoch = 9,
+    resetAfterSeconds = 10,
+    windowSeconds = 11,
+    accountId = 12,
+    sourceName = 13,
+  }
+
+  local function parse_column_map(spec)
+    local columns = {}
+    local index = 2
+    for name in (spec .. ','):gmatch('(.-),') do
+      if name ~= '' then
+        columns[name] = index
+      end
+      index = index + 1
+    end
+    return columns
+  end
+
+  local function column_value(fields, columns, name)
+    local index = columns[name]
+    return index and fields[index] or nil
+  end
+
   local function read_usage_tsv(path, provider)
     local content = shared.read_file(path)
     if not content then
@@ -133,6 +178,8 @@ return function(shared, repo_root)
       accounts = {},
     }
     local account_index = {}
+    local account_columns = default_account_columns
+    local bar_columns = default_bar_columns
 
     for line in content:gmatch('[^\r\n]+') do
       local fields = split_tsv(line)
@@ -146,39 +193,47 @@ return function(shared, repo_root)
             usage.ok = value == '1'
           elseif key == 'error' then
             usage.error = value
+          elseif key == 'accountColumns' and value ~= '' then
+            account_columns = parse_column_map(value)
+          elseif key == 'barColumns' and value ~= '' then
+            bar_columns = parse_column_map(value)
           end
         end
       elseif row_type == 'account' then
-        local label = fields[2] or ''
-        local key = fields[8] ~= nil and fields[8] ~= '' and fields[8] or label
+        local label = column_value(fields, account_columns, 'label') or ''
+        local account_id = column_value(fields, account_columns, 'accountId')
+        local key = account_id ~= nil and account_id ~= '' and account_id or label
         if label ~= '' and not account_index[key] then
           account_index[key] = {
             label = label,
             provider = provider,
-            plan_type = fields[3] or '',
-            is_selected = fields[4] == '1',
-            ok = fields[5] == '1',
-            error = fields[6] or '',
-            stale = fields[7] == '1',
-            account_id = fields[8],
-            observed_at = tonumber(fields[9]),
-            max_age_seconds = tonumber(fields[10]),
-            freshness = fields[11],
-            resets_available = banked_resets(fields[12]),
+            plan_type = column_value(fields, account_columns, 'planType') or '',
+            is_selected = column_value(fields, account_columns, 'isSelected') == '1',
+            ok = column_value(fields, account_columns, 'ok') == '1',
+            error = column_value(fields, account_columns, 'error') or '',
+            stale = column_value(fields, account_columns, 'staleCache') == '1',
+            account_id = account_id,
+            observed_at = tonumber(column_value(fields, account_columns, 'observedAt')),
+            max_age_seconds = tonumber(column_value(fields, account_columns, 'maxAgeSeconds')),
+            freshness = column_value(fields, account_columns, 'freshness'),
+            resets_available = banked_resets(
+              column_value(fields, account_columns, 'rateLimitResetsAvailable')
+            ),
             windows = {},
           }
           table.insert(usage.accounts, account_index[key])
         end
       elseif row_type == 'bar' then
-        local label = fields[2] or ''
-        local key = fields[12] ~= nil and fields[12] ~= '' and fields[12] or label
+        local label = column_value(fields, bar_columns, 'account') or ''
+        local bar_account_id = column_value(fields, bar_columns, 'accountId')
+        local key = bar_account_id ~= nil and bar_account_id ~= '' and bar_account_id or label
         if label ~= '' then
           if not account_index[key] then
             account_index[key] = {
               label = label,
               provider = provider,
-              plan_type = fields[3] or '',
-              is_selected = fields[4] == '1',
+              plan_type = column_value(fields, bar_columns, 'planType') or '',
+              is_selected = column_value(fields, bar_columns, 'isSelected') == '1',
               ok = true,
               error = '',
               stale = false,
@@ -187,21 +242,26 @@ return function(shared, repo_root)
             table.insert(usage.accounts, account_index[key])
           end
 
-          local raw_label = fields[5] or ''
+          local raw_label = column_value(fields, bar_columns, 'window') or ''
+          local source_name = column_value(fields, bar_columns, 'sourceName')
+          local reset_at_epoch = tonumber(column_value(fields, bar_columns, 'resetAtEpoch')) or 0
+          local reset_after_seconds = tonumber(
+            column_value(fields, bar_columns, 'resetAfterSeconds')
+          ) or 0
           table.insert(account_index[key].windows, {
             label = normalized_window_label({
               label = raw_label,
-              reset_at_epoch = tonumber(fields[9]) or 0,
-              reset_after_seconds = tonumber(fields[10]) or 0,
+              reset_at_epoch = reset_at_epoch,
+              reset_after_seconds = reset_after_seconds,
             }),
-            raw_label = fields[13] ~= nil and fields[13] ~= '' and fields[13] or raw_label,
-            source_name = fields[13],
-            used_percent = tonumber(fields[6]) or 0,
-            remaining_percent = tonumber(fields[7]) or 0,
-            resets_at = fields[8] or '',
-            reset_at_epoch = tonumber(fields[9]) or 0,
-            reset_after_seconds = tonumber(fields[10]) or 0,
-            window_seconds = tonumber(fields[11]) or 0,
+            raw_label = source_name ~= nil and source_name ~= '' and source_name or raw_label,
+            source_name = source_name,
+            used_percent = tonumber(column_value(fields, bar_columns, 'usedPercent')) or 0,
+            remaining_percent = tonumber(column_value(fields, bar_columns, 'remainingPercent')) or 0,
+            resets_at = column_value(fields, bar_columns, 'resetsAt') or '',
+            reset_at_epoch = reset_at_epoch,
+            reset_after_seconds = reset_after_seconds,
+            window_seconds = tonumber(column_value(fields, bar_columns, 'windowSeconds')) or 0,
           })
         end
       end

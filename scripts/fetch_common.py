@@ -144,8 +144,37 @@ def parse_iso_epoch(value):
         return 0
 
 
+USAGE_ACCOUNT_COLUMNS = (
+    "label",
+    "planType",
+    "isSelected",
+    "ok",
+    "error",
+    "staleCache",
+    "accountId",
+    "observedAt",
+    "maxAgeSeconds",
+    "freshness",
+    "rateLimitResetsAvailable",
+)
+USAGE_BAR_COLUMNS = (
+    "account",
+    "planType",
+    "isSelected",
+    "window",
+    "usedPercent",
+    "remainingPercent",
+    "resetsAt",
+    "resetAtEpoch",
+    "resetAfterSeconds",
+    "windowSeconds",
+    "accountId",
+    "sourceName",
+)
+
+
 def usage_render_tsv(output):
-    """The meta/account/bar TSV shared by the Codex and Claude usage fetchers."""
+    """The meta/account/bar TSV shared by the rate-limit usage fetchers."""
     lines = [
         "\t".join(
             [
@@ -156,6 +185,10 @@ def usage_render_tsv(output):
                 escape_tsv(output.get("updatedAt", "")),
                 "error",
                 escape_tsv(output.get("error", "")),
+                "accountColumns",
+                ",".join(USAGE_ACCOUNT_COLUMNS),
+                "barColumns",
+                ",".join(USAGE_BAR_COLUMNS),
             ]
         )
     ]

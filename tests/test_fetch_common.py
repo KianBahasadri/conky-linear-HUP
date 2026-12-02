@@ -131,10 +131,61 @@ def test_usage_render_tsv_golden_string():
     }
 
     assert common.usage_render_tsv(output) == (
-        "meta\tok\t1\tupdatedAt\t2026-06-03T12:00:00+00:00\terror\tnone\\nreally\n"
+        "meta\tok\t1\tupdatedAt\t2026-06-03T12:00:00+00:00\terror\tnone\\nreally"
+        "\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache,accountId,"
+        "observedAt,maxAgeSeconds,freshness,rateLimitResetsAvailable"
+        "\tbarColumns\taccount,planType,isSelected,window,usedPercent,"
+        "remainingPercent,resetsAt,resetAtEpoch,resetAfterSeconds,"
+        "windowSeconds,accountId,sourceName\n"
         "account\tacct\\\\one\tpro\t1\t1\t\t0\n"
         "bar\tacct\\\\one\tpro\t1\t5h\t12.3\t87.7\t2026-06-03T17:00:00+00:00\t1780506000\t18000\t18000\n"
     )
+
+
+def test_usage_render_tsv_meta_column_headers_match_emitted_rows():
+    identity = "f" * 64
+    account = {
+        "label": "acct",
+        "planType": "plus",
+        "isSelected": True,
+        "ok": True,
+        "error": "",
+        "staleCache": False,
+        "accountId": identity,
+        "observedAt": 1_700_000_000,
+        "maxAgeSeconds": 300,
+        "freshness": "fresh",
+        "rateLimitResetsAvailable": 1,
+        "windows": [
+            {
+                "label": "5h",
+                "sourceName": "codex/primary",
+                "usedPercent": 15.0,
+                "remainingPercent": 85.0,
+                "resetsAt": "2026-12-02T17:00:00+00:00",
+                "resetAtEpoch": 1_700_018_000,
+                "resetAfterSeconds": 18_000,
+                "windowSeconds": 18_000,
+            }
+        ],
+    }
+    bars = common.flatten_bars([account])
+    lines = common.usage_render_tsv({"ok": True, "accounts": [account], "bars": bars}).splitlines()
+    meta_fields = lines[0].split("\t")
+    meta = dict(zip(meta_fields[1::2], meta_fields[2::2]))
+    account_cols = meta["accountColumns"].split(",")
+    bar_cols = meta["barColumns"].split(",")
+    account_row = dict(zip(account_cols, lines[1].split("\t")[1:]))
+    bar_row = dict(zip(bar_cols, lines[2].split("\t")[1:]))
+
+    assert account_row["label"] == "acct"
+    assert account_row["accountId"] == identity
+    assert account_row["observedAt"] == "1700000000"
+    assert account_row["freshness"] == "fresh"
+    assert account_row["rateLimitResetsAvailable"] == "1"
+    assert bar_row["account"] == "acct"
+    assert bar_row["accountId"] == identity
+    assert bar_row["sourceName"] == "codex/primary"
 
 
 def test_legacy_provider_id_is_not_the_managed_account_contract():

@@ -172,5 +172,59 @@ files['codex-usage-render.tsv'] = nil
 files['codex-usage.json'] = string.format(
   [[{"ok":true,"accounts":[{"label":"json","accountId":"%s","freshness":"fresh","observedAt":%d,"rateLimitResetsAvailable":0,"windows":[]}]}]], a, now)
 assert(test.read_ai_usage().accounts[1].resets_available == 0, 'a reported zero stays zero')
+
+-- Self-describing accountColumns / barColumns in meta must protect against
+-- column insertions, deletions, and reordering without duplicating accounts.
+files['codex-usage.json'] = nil
+files['codex-usage-render.tsv'] = table.concat({
+  table.concat({
+    'meta', 'ok', '1', 'updatedAt', '2026-12-02T14:46:50+00:00', 'error', '',
+    'accountColumns',
+    'label,planType,isSelected,ok,error,staleCache,localAvailable,accountId,availabilityGeneratedAt,observedAt,maxAgeSeconds,freshness,cloudAvailable,rateLimitResetsAvailable',
+    'barColumns',
+    'account,planType,isSelected,window,usedPercent,remainingPercent,extraFlag,resetsAt,resetAtEpoch,resetAfterSeconds,windowSeconds,accountId,sourceName',
+  }, '\t'),
+  table.concat({
+    'account', 'aryk', 'plus', '0', '1', '', '0',
+    '1', a, tostring(now - 30), tostring(now - 30), '300', 'fresh', '0', '2',
+  }, '\t'),
+  table.concat({
+    'account', 'kian', 'go', '1', '1', '', '0',
+    '1', b, tostring(now - 30), tostring(now - 30), '300', 'fresh', '0', '1',
+  }, '\t'),
+  table.concat({
+    'bar', 'aryk', 'plus', '0', 'weekly', '25', '75', 'ignored',
+    '2026-12-09T12:00:00+00:00', tostring(now + 300000), '300000', '604800', a, 'codex/secondary',
+  }, '\t'),
+  table.concat({
+    'bar', 'kian', 'go', '1', 'monthly', '10', '90', 'ignored',
+    '2027-01-01T14:00:00+00:00', tostring(now + 2592000), '2592000', '2592000', b, 'codex/monthly',
+  }, '\t'),
+}, '\n')
+local shifted = test.read_ai_usage()
+assert(#shifted.accounts == 2, 'shifted accountColumns must join bars by accountId without duplicating rows')
+local by_label = {}
+for _, row in ipairs(shifted.accounts) do by_label[row.label] = row end
+assert(by_label.aryk.account_id == a and by_label.aryk.observed_at == now - 30,
+  'shifted accountColumns reads accountId and observedAt by name')
+assert(by_label.aryk.freshness == 'fresh' and by_label.aryk.resets_available == 2,
+  'shifted accountColumns reads freshness and banked resets by name')
+assert(not test.account_is_stale(by_label.aryk), 'shifted fresh measurement is not stale')
+assert(#by_label.aryk.windows == 1 and by_label.aryk.windows[1].used_percent == 25
+  and by_label.aryk.windows[1].source_name == 'codex/secondary',
+  'shifted barColumns joins window metrics and sourceName by name')
+assert(by_label.kian.is_selected and by_label.kian.resets_available == 1
+  and #by_label.kian.windows == 1 and by_label.kian.windows[1].window_seconds == 2592000,
+  'accounts observed in the same second stay distinct when schema columns shift')
+
+-- Omitting an optional column from accountColumns leaves it nil rather than reading a neighbor.
+files['codex-usage-render.tsv'] = table.concat({
+  'meta\tok\t1\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache,accountId,observedAt,maxAgeSeconds,freshness',
+  table.concat({'account', 'trimmed', 'plus', '0', '1', '', '0', c, tostring(now - 20), '300', 'fresh', '99'}, '\t'),
+}, '\n')
+local trimmed = test.read_ai_usage().accounts[1]
+assert(trimmed.account_id == c and trimmed.resets_available == nil,
+  'absent optional column in accountColumns must stay nil')
+
 os.time = original_time
 print('managed rate-limit consumer OK')

@@ -79,6 +79,42 @@ matching_fetch_loop_pids() {
   done
 }
 
+any_owned_fetch_loop_running() {
+  local project_root="$1"
+  local pid_file
+  local pid
+  local pgid
+  local -a command_line=()
+
+  shopt -s nullglob
+  for pid_file in "$project_root"/cache/*-fetch-loop.pid; do
+    pid="$(<"$pid_file")"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    [[ -r "/proc/$pid/cmdline" ]] || continue
+    mapfile -d '' -t command_line < "/proc/$pid/cmdline" || continue
+    # The literal $8 is part of the child loop signature.
+    # shellcheck disable=SC2016
+    if (( ${#command_line[@]} >= 12 )) \
+        && [[ "${command_line[0]##*/}" == "bash" ]] \
+        && [[ "${command_line[1]}" == "-c" ]] \
+        && [[ "${command_line[2]}" == *'project_root="$8"'* ]] \
+        && [[ "${command_line[2]}" == *"while true"* ]] \
+        && [[ "${command_line[3]}" == "bash" ]] \
+        && [[ "${command_line[4]}" == "$project_root/scripts/"* ]] \
+        && [[ "${command_line[11]}" == "$project_root" ]]; then
+      pgid="$(ps -o pgid= -p "$pid" 2>/dev/null || true)"
+      pgid="${pgid//[[:space:]]/}"
+      if [[ "$pgid" == "$pid" ]]; then
+        shopt -u nullglob
+        return 0
+      fi
+    fi
+  done
+  shopt -u nullglob
+  return 1
+}
+
 terminate_fetch_loop_pid() {
   local pid="$1"
   local expected_script="$2"

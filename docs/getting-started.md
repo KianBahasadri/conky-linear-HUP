@@ -33,6 +33,16 @@ desktop entry for the whole overlay suite with a five-second GNOME startup
 delay. Rerun it if the repository moves so the absolute executable path stays
 current.
 
+To automatically reload live overlays after `git pull`, `git merge`,
+`git rebase`, or branch switches, run `./scripts/install_git_hooks.sh`. It
+points `core.hooksPath` at `.githooks/`, whose `post-merge`, `post-rewrite`,
+and `post-checkout` hooks call `scripts/reload_overlays_if_running.sh`. The
+helper reloads only when runtime paths (`conky/`, `scripts/`, `assets/`,
+`pyproject.toml`, or `uv.lock`) changed and this checkout already has live
+overlays running; it skips mid-rebase checkouts and `commit --amend`, imports
+`DISPLAY` from a live owned Conky process when run from an SSH/tmux shell, and
+never fails the calling git command.
+
 ## Iterating on overlays
 
 After editing anything under `conky/` (Lua renderers, entrypoints, or `*.conkyrc`), re-run `./scripts/start_conky_overlays.sh` so `conky/generated/*.conkyrc` is regenerated from the templates and the live Conky windows reload. This is how the user sees the change on the desktop — always do it after a conky change, then verify with `uv run python scripts/render_desktop.py` per [Desktop render](desktop-render.md) (or `--generate-only` for a headless check).

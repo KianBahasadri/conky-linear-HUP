@@ -430,11 +430,43 @@ start_fetch_loop() {
       # Drop the volatile "meta" line (updatedAt changes every poll) and blank
       # time-derived bar columns (resetsAt, resetAtEpoch, resetAfterSeconds) so
       # only meaningful usage / structure contributes to the fingerprint.
-      # Account observation timestamps are volatile too.
+      # Account observation timestamps are volatile too. Read column positions
+      # from meta accountColumns/barColumns when present so column shifts cannot
+      # break adaptive polling backoff.
       awk -F"\t" -v OFS="\t" "
-        \$1 != \"meta\" {
-          if (\$1 == \"bar\") { \$8 = \"\"; \$9 = \"\"; \$10 = \"\" }
-          if (\$1 == \"account\" && NF >= 11) { \$9 = \"\" }
+        \$1 == \"meta\" {
+          for (i = 2; i < NF; i += 2) {
+            next_index = i + 1
+            if (\$i == \"accountColumns\") {
+              n = split(\$next_index, cols, \",\")
+              for (j = 1; j <= n; j++) acct_col[cols[j]] = j + 1
+              has_acct_cols = 1
+            } else if (\$i == \"barColumns\") {
+              n = split(\$next_index, cols, \",\")
+              for (j = 1; j <= n; j++) bar_col[cols[j]] = j + 1
+              has_bar_cols = 1
+            }
+          }
+          next
+        }
+        {
+          if (\$1 == \"bar\") {
+            if (has_bar_cols) {
+              c = bar_col[\"resetsAt\"]; if (c && c <= NF) \$c = \"\"
+              c = bar_col[\"resetAtEpoch\"]; if (c && c <= NF) \$c = \"\"
+              c = bar_col[\"resetAfterSeconds\"]; if (c && c <= NF) \$c = \"\"
+            } else {
+              \$8 = \"\"; \$9 = \"\"; \$10 = \"\"
+            }
+          }
+          if (\$1 == \"account\") {
+            if (has_acct_cols) {
+              c = acct_col[\"observedAt\"]; if (c && c <= NF) \$c = \"\"
+              c = acct_col[\"availabilityGeneratedAt\"]; if (c && c <= NF) \$c = \"\"
+            } else if (NF >= 11) {
+              \$9 = \"\"
+            }
+          }
           print
         }
       " "$render_path" | sha256sum | cut -d" " -f1

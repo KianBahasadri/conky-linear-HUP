@@ -990,3 +990,221 @@ def test_stop_and_start_launchers_clean_up_retired_rate_limit_fetch_loops(tmp_pa
             os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=5)
 
+
+def test_adaptive_fingerprint_strips_volatile_columns_by_meta_schema(tmp_path):
+    script_text = (ROOT / "scripts" / "start_conky_overlays.sh").read_text(encoding="utf-8")
+    start_marker = "    compute_fingerprint() {"
+    end_marker = "\n    while true; do"
+    start_idx = script_text.index(start_marker)
+    end_idx = script_text.index(end_marker, start_idx)
+    compute_fn = script_text[start_idx:end_idx]
+
+    def fingerprint_for(content: str) -> str:
+        tsv_path = tmp_path / "render.tsv"
+        tsv_path.write_text(content, encoding="utf-8")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'render_path="$1"\n{compute_fn}\ncompute_fingerprint\n',
+                "bash",
+                str(tsv_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    shifted_meta = (
+        "meta\tok\t1\tupdatedAt\t2026-12-02T14:46:50+00:00\terror\t"
+        "\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache,"
+        "localAvailable,accountId,availabilityGeneratedAt,observedAt,"
+        "maxAgeSeconds,freshness,rateLimitResetsAvailable"
+        "\tbarColumns\taccount,planType,isSelected,window,usedPercent,"
+        "remainingPercent,extraFlag,resetsAt,resetAtEpoch,resetAfterSeconds,"
+        "windowSeconds,accountId,sourceName"
+    )
+    first = "\n".join(
+        [
+            shifted_meta,
+            "account\taryk\tplus\t0\t1\t\t0\t1\tabc\t1700000001\t1700000001\t300\tfresh\t2",
+            "bar\taryk\tplus\t0\t5h\t10.0\t90.0\tflag\t2026-12-02T17:00:00+00:00\t1700018000\t8000\t18000\tabc\t",
+        ]
+    )
+    second_same_usage = "\n".join(
+        [
+            shifted_meta.replace("14:46:50", "14:47:50"),
+            "account\taryk\tplus\t0\t1\t\t0\t1\tabc\t1700000061\t1700000061\t300\tfresh\t2",
+            "bar\taryk\tplus\t0\t5h\t10.0\t90.0\tflag\t2026-12-02T17:00:01+00:00\t1700018001\t7940\t18000\tabc\t",
+        ]
+    )
+    third_changed_usage = second_same_usage.replace("\t10.0\t90.0\t", "\t15.0\t85.0\t")
+
+    fp_first = fingerprint_for(first)
+    fp_second = fingerprint_for(second_same_usage)
+    fp_third = fingerprint_for(third_changed_usage)
+    assert fp_first == fp_second
+    assert fp_first != fp_third
+
+
+def make_git_hook_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    hooks = repo / ".githooks"
+    conky = repo / "conky" / "generated"
+    cache = repo / "cache"
+    scripts.mkdir(parents=True)
+    hooks.mkdir(parents=True)
+    conky.mkdir(parents=True)
+    cache.mkdir(parents=True)
+
+    shutil.copy2(ROOT / "scripts" / "install_git_hooks.sh", scripts)
+    shutil.copy2(ROOT / "scripts" / "reload_overlays_if_running.sh", scripts)
+    shutil.copy2(LIFECYCLE_HELPER, scripts)
+    for hook_name in ("post-merge", "post-rewrite", "post-checkout"):
+        shutil.copy2(ROOT / ".githooks" / hook_name, hooks / hook_name)
+
+    calls_file = tmp_path / "reload-calls.log"
+    write_executable(
+        scripts / "start_conky_overlays.sh",
+        """
+        #!/usr/bin/env bash
+        printf 'reloaded DISPLAY=%s GIT_DIR=%s GIT_WORK_TREE=%s\\n' \
+          "${DISPLAY:-}" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" >> "$RELOAD_CALLS"
+        if [[ "${FAKE_START_FAIL:-0}" == "1" ]]; then
+          exit 1
+        fi
+        """,
+    )
+    (repo / "conky" / "rate-limit-panel-renderer.lua").write_text("-- v1\n", encoding="utf-8")
+    (repo / "README.md").write_text("docs v1\n", encoding="utf-8")
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "RELOAD_CALLS": str(calls_file),
+    }
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, env=git_env)
+    subprocess.run([str(scripts / "install_git_hooks.sh")], check=True, env=git_env)
+
+    # Create a real executable named "conky" so /proc/<pid>/exe matches conky_lifecycle.sh.
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_conky = fake_bin / "conky"
+    shutil.copy2(shutil.which("bash"), fake_conky)
+    fake_conky.chmod(0o755)
+    return repo, calls_file, fake_conky
+
+
+def spawn_fake_conky(
+    tmp_path: Path, repo: Path, fake_conky: Path, display: str = ":99"
+) -> subprocess.Popen:
+    sleeper = tmp_path / "fake-conky-body.sh"
+    write_executable(sleeper, "#!/usr/bin/env bash\nsleep 60\n")
+    config = repo / "conky" / "generated" / "rate-limit-panel-overlay-0.conkyrc"
+    config.write_text("-- config\n", encoding="utf-8")
+    return subprocess.Popen(
+        [str(fake_conky), str(sleeper), "-c", str(config)],
+        env={**os.environ, "DISPLAY": display},
+        start_new_session=True,
+    )
+
+
+def test_install_git_hooks_configures_core_hooks_path(tmp_path):
+    repo, _calls_file, _fake_conky = make_git_hook_repo(tmp_path)
+    configured = subprocess.run(
+        ["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert configured == ".githooks"
+
+
+def test_git_hooks_reload_live_overlays_on_merge_rebase_and_checkout(tmp_path):
+    repo, calls_file, fake_conky = make_git_hook_repo(tmp_path)
+    base_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "RELOAD_CALLS": str(calls_file),
+        "DISPLAY": ":42",
+    }
+
+    # Create a docs-only branch and a runtime-change branch before starting fake conky.
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "docs-only"], check=True, env=base_env)
+    (repo / "README.md").write_text("docs v2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-am", "docs change"], check=True, env=base_env)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, env=base_env)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "runtime-change"], check=True, env=base_env)
+    (repo / "conky" / "rate-limit-panel-renderer.lua").write_text("-- v2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-am", "renderer change"], check=True, env=base_env)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, env=base_env)
+    # With no live overlay running, checkouts/merges never invoke start_conky_overlays.sh.
+    assert not calls_file.exists()
+
+    conky_proc = spawn_fake_conky(tmp_path, repo, fake_conky, display=":77")
+    try:
+        # 1. Docs-only merge does not reload live overlays.
+        subprocess.run(["git", "-C", str(repo), "merge", "--ff-only", "docs-only"], check=True, env=base_env)
+        assert not calls_file.exists()
+
+        # 2. Runtime branch checkout reloads live overlays and clears git env vars.
+        subprocess.run(["git", "-C", str(repo), "checkout", "runtime-change"], check=True, env=base_env)
+        lines = calls_file.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert lines[0] == "reloaded DISPLAY=:42 GIT_DIR= GIT_WORK_TREE="
+
+        # 3. Switching back to main with DISPLAY unset inherits DISPLAY=:77 from live Conky.
+        ssh_env = {k: v for k, v in base_env.items() if k != "DISPLAY"}
+        subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, env=ssh_env)
+        lines = calls_file.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 2
+        assert lines[1] == "reloaded DISPLAY=:77 GIT_DIR= GIT_WORK_TREE="
+
+        # 4. Rebase of a local commit onto runtime-change fires reload exactly once (not mid-rebase).
+        (repo / "README.md").write_text("docs v3\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "commit", "-am", "local docs"], check=True, env=base_env)
+        subprocess.run(["git", "-C", str(repo), "rebase", "runtime-change"], check=True, env=base_env)
+        lines = calls_file.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 3
+
+        # 5. git commit --amend does not reload live overlays.
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "--amend", "-m", "local docs amended"],
+            check=True,
+            env=base_env,
+        )
+        assert len(calls_file.read_text(encoding="utf-8").splitlines()) == 3
+
+        # 6. Opt-out env var suppresses reload.
+        subprocess.run(
+            ["git", "-C", str(repo), "checkout", "docs-only"],
+            check=True,
+            env={**base_env, "CONKY_SKIP_GIT_HOOK_RELOAD": "1"},
+        )
+        assert len(calls_file.read_text(encoding="utf-8").splitlines()) == 3
+
+        # 7. A merge that brings in runtime changes fires post-merge, and a
+        # failing start_conky_overlays.sh never fails the git command.
+        subprocess.run(
+            ["git", "-C", str(repo), "merge", "--no-edit", "runtime-change"],
+            check=True,
+            env={**base_env, "FAKE_START_FAIL": "1"},
+        )
+        assert len(calls_file.read_text(encoding="utf-8").splitlines()) == 4
+    finally:
+        os.killpg(conky_proc.pid, signal.SIGTERM)
+        conky_proc.wait(timeout=5)
+
+

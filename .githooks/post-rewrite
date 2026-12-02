@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd))"
+HOOK_HELPER="$ROOT/scripts/reload_overlays_if_running.sh"
+[[ -x "$HOOK_HELPER" ]] || exit 0
+exec "$HOOK_HELPER" post-rewrite "$@"

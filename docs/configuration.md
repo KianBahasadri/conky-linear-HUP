@@ -13,6 +13,7 @@ editing the file.
 | --- | --- |
 | `CONKY_LOG_MAX_BYTES` | Rotate a `cache/conky-*.log` at live startup once it reaches this size (default `5242880`, or 5 MiB) |
 | `CONKY_LOG_ROTATIONS` | Number of older generations retained per rotated log (default `2`) |
+| `CONKY_SKIP_GIT_HOOK_RELOAD` | Set to `1` to skip automatic live overlay reloads from `.githooks/` |
 
 Empty position overrides use the coordinated [desktop layout](design-system.md).
 The optional `*_GAP_X`/`*_GAP_Y` values below can deliberately move a panel
