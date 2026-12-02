@@ -127,6 +127,14 @@ pace ticks nor the provider average. See
 - `COMMAND_CODE_HOME` overrides the config directory, `COMMANDCODE_API_URL` overrides the API base URL (`https://api.commandcode.ai`), and `COMMAND_CODE_USAGE_LABEL` labels the env-key account.
 - On fetch errors, the panel serves the last successful usage from `cache/commandcode-usage-cache-<label>.json`. If no cache exists, it keeps the Command Code row with an error message instead of hiding it. Expired-key display follows the general rule in [Expired credentials and stale cache](expired-credentials.md).
 
+## Backblaze B2
+
+- Usage is fetched from Backblaze B2 Daily Usage Reports via the B2 Native API (`b2_authorize_account`, `b2_list_buckets`, `b2_list_file_names`, `b2_download_file_by_name`). When `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` are both unset, the fetcher writes an empty `accounts` list so unconfigured setups stay clean.
+- The fetcher auto-discovers the account's reports bucket (`BACKBLAZE_REPORTS_BUCKET` override, key-scoped bucket, `b2-reports-<accountId>`, `b2-reports`, or any `b2-reports*` bucket) and downloads daily usage CSVs (`usage.*.csv`, excluding location/audit/group helper files) for the current billing period starting on `BACKBLAZE_BILLING_CYCLE_DAY` (UTC, default `1`).
+- Free egress allowance is derived dynamically as `3×` the running average stored volume over the reported days in the current billing period (`sum(storage_byte_hours) / (reported_days * 24) * 3`, falling back to `stored_gb * 10^9 * 24` when `storage_byte_hours` is absent). Egress used sums `downloaded_bytes` (falling back to `downloaded_gb * 10^9`), avoiding double-counting when both per-bucket rows and account-level summary rows exist; favored partner bytes (`downloaded_favored_bytes`) are excluded from the 3× pool and recorded separately in `cache/backblaze-usage.json`.
+- The row shows the used-versus-allowance readout (`displayLabel`) beside the monthly bar and countdown. Usage at `80%`–`<100%` highlights the bar, readout (with `%`), and row label in caution color; usage at or above `100%` highlights them in danger color and appends the exact overage (`+<amount>`).
+- The `BACKBLAZE` pace summary uses the monthly window. Parsed daily CSV files are cached in `cache/backblaze-usage-cache.json` by `(accountId, bucketId, fileName, fileId, contentSha1, uploadTimestamp)` so unchanged past days are not re-downloaded, and the last successful snapshot for the same billing period is served as stale on transient failures.
+
 ## Removed providers
 
 - **Claude** account was removed from the rate limit panel because the Claude subscription expired. Its background fetch loop is stopped and disabled.
@@ -136,7 +144,7 @@ pace ticks nor the provider average. See
 
 ## Adaptive polling
 
-- Each active rate-limit fetcher (Codex, Cursor, Gemini, OpenCode) repolls adaptively instead of on a fixed cadence.
+- Each active rate-limit fetcher (Codex, Cursor, Gemini, OpenCode, Backblaze) repolls adaptively instead of on a fixed cadence.
 - After every fetch the loop fingerprints the meaningful usage state in that fetcher's `cache/*-usage-render.tsv`: the `meta` row carries `accountColumns` and `barColumns` so both the Lua renderer and the adaptive fingerprint loop resolve fields by name (falling back to default positions for headerless TSVs). The fingerprint drops the `meta`/`updatedAt` row and blanks time-derived bar columns (`resetsAt`, `resetAtEpoch`, `resetAfterSeconds`) and account observation timestamps (`observedAt`, `availabilityGeneratedAt`). Usage, selection, freshness/error and account/window structure changes still affect the fingerprint.
 - When the fingerprint changes, the loop records the change time in `cache/*-usage-render.tsv.last_change` and uses `RATE_LIMIT_CHANGED_INTERVAL` (default `60`s). It keeps that short interval for any subsequent poll whose last change is still within `RATE_LIMIT_RECENT_CHANGE_WINDOW` (default `600`s / 10 minutes), even if the latest poll itself was unchanged. After the window expires with no further changes, it backs off to `RATE_LIMIT_UNCHANGED_INTERVAL` (default `300`s).
 - The fingerprint is stored as `cache/*-usage-render.tsv.fingerprint`. Both the fingerprint and last-change files persist across overlay restarts; a restart does not force a short interval unless usage actually changed or a prior change is still inside the recent-change window.

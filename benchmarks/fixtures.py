@@ -78,6 +78,7 @@ def dump(path, value):
 # run a loop they never launch.
 LAUNCHER_FETCHERS = {
     "opencode": ("opencode_usage", "opencode-usage"),
+    "backblaze": ("backblaze_usage", "backblaze-usage"),
 }
 
 
@@ -311,6 +312,37 @@ def payload(url, body):
             "weekly": {"status": "ok", "percent": 7, "resetsAt": "2026-11-16T00:00:00Z"},
             "monthly": {"status": "ok", "percent": 3, "resetsAt": "2026-12-14T02:03:33Z"},
         }}
+    if parsed.hostname == "api.backblazeb2.com" and parsed.path == "/b2api/v3/b2_authorize_account":
+        return {
+            "accountId": "fixtureacct01",
+            "authorizationToken": "fixture-b2-token",
+            "apiInfo": {"storageApi": {
+                "apiUrl": "https://api005.backblazeb2.com",
+                "downloadUrl": "https://f005.backblazeb2.com",
+                "bucketId": None,
+                "bucketName": None,
+                "capabilities": ["listBuckets", "listFiles", "readFiles"],
+            }},
+        }
+    if parsed.hostname == "api005.backblazeb2.com" and parsed.path == "/b2api/v3/b2_list_buckets":
+        return {"buckets": [
+            {"bucketId": "bkt-reports", "bucketName": "b2-reports-fixtureacct01", "bucketType": "allPrivate"},
+        ]}
+    if parsed.hostname == "api005.backblazeb2.com" and parsed.path == "/b2api/v3/b2_list_file_names":
+        return {"files": [
+            {
+                "fileName": "2026-11-11/usage.account-fixtureacct01.csv",
+                "fileId": "file-2026-11-11",
+                "contentSha1": "sha1-fixture",
+                "uploadTimestamp": NOW * 1000,
+                "action": "upload",
+            },
+        ], "nextFileName": None}
+    if parsed.hostname == "f005.backblazeb2.com" and parsed.path.startswith("/file/b2-reports-fixtureacct01/"):
+        return (
+            "date,account_id,bucket_id,bucket_name,stored_gb,storage_byte_hours,downloaded_gb,downloaded_bytes,downloaded_favored_bytes\n"
+            "2026-11-11,fixtureacct01,bkt-1,main,500,12000000000000,250,250000000000,0\n"
+        )
     raise RuntimeError(f"unmocked provider request: {parsed.hostname}{parsed.path}")
 
 
@@ -394,5 +426,10 @@ def install():
     def urlopen(request, *_args, **_kwargs):
         url = request if isinstance(request, str) else request.full_url
         body = None if isinstance(request, str) else request.data
-        return io.BytesIO(json.dumps(payload(url, body)).encode())
+        data = payload(url, body)
+        if isinstance(data, bytes):
+            return io.BytesIO(data)
+        if isinstance(data, str):
+            return io.BytesIO(data.encode("utf-8"))
+        return io.BytesIO(json.dumps(data).encode("utf-8"))
     urllib.request.urlopen = urlopen

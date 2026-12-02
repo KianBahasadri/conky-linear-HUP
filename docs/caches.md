@@ -22,6 +22,9 @@
 - `cache/commandcode-usage.json`: normalized Command Code account/window usage for inspection.
 - `cache/commandcode-usage-render.tsv`: renderer-friendly Command Code usage consumed by the Cairo renderer.
 - `cache/commandcode-usage-cache-*.json`: last successful Command Code usage per account.
+- `cache/backblaze-usage.json`: normalized Backblaze B2 billing-period egress usage, derived free allowance, favored bytes, and summary metadata.
+- `cache/backblaze-usage-render.tsv`: renderer-friendly Backblaze B2 egress usage consumed by the Cairo renderer.
+- `cache/backblaze-usage-cache.json`: per-report parsed CSV cache and last successful billing-period snapshot for stale fallback.
 - `cache/rate-limit-usage-history.tsv`: latest pre-05:00 usage sample and the latest later sample for each rate-limit window. The panel uses it to mute fill from before local 05:00. See [Rate limit panel](rate-limit-panel.md).
 - `cache/*-usage-render.tsv.fingerprint`: SHA-256 of the meaningful usage state from the matching render TSV, used by the adaptive rate-limit fetch loops to detect usage changes.
 - `cache/*-usage-render.tsv.last_change`: Unix epoch of the last fingerprint change for that fetcher; keeps the short poll interval active for `RATE_LIMIT_RECENT_CHANGE_WINDOW` seconds after any change.
@@ -89,8 +92,9 @@ settings are in [Configuration](configuration.md#launcher-lifecycle).
 
 - Resource monitor: redraws and samples local CPU, memory, network, and disk counters every `1s`. The shared GPU producer also samples every `1s`, once for the suite regardless of monitor count. The launcher retries an exited producer after `5s`.
 - Linear: `60s`
-- Codex, Claude, Cursor, Gemini, Grok, OpenCode, Command Code: adaptive — `RATE_LIMIT_CHANGED_INTERVAL` (default `60s`) while any usage change has been seen in the last `RATE_LIMIT_RECENT_CHANGE_WINDOW` (default `600s`), otherwise `RATE_LIMIT_UNCHANGED_INTERVAL` (default `300s`). Claude also keeps a per-account API cache.
+- Codex, Claude, Cursor, Gemini, Grok, OpenCode, Command Code, Backblaze: adaptive — `RATE_LIMIT_CHANGED_INTERVAL` (default `60s`) while any usage change has been seen in the last `RATE_LIMIT_RECENT_CHANGE_WINDOW` (default `600s`), otherwise `RATE_LIMIT_UNCHANGED_INTERVAL` (default `300s`). Claude also keeps a per-account API cache.
 - OpenCode: the last usage response is retained as a stale fallback when the latest request fails
+- Backblaze: parsed daily CSVs are cached by file identity; the last billing-period snapshot is retained as a stale fallback when a poll fails
 - Command Code: last successful usage is retained as a stale fallback when the latest request fails
 - Minecraft: `60s`
 - GitHub: `1800s`

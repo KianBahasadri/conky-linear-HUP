@@ -17,7 +17,7 @@ end
 
 os.execute('mkdir -p "' .. cache_root .. '/cache"')
 for _, name in ipairs({
-  'codex', 'claude', 'cursor', 'gemini', 'grok', 'opencode', 'commandcode',
+  'codex', 'claude', 'cursor', 'gemini', 'grok', 'opencode', 'commandcode', 'backblaze',
 }) do
   os.remove(cache_root .. '/cache/' .. name .. '-usage-render.tsv')
 end
@@ -405,6 +405,35 @@ eq(shows_pace(codex_mixed_accounts, codex_mixed_accounts[3]), true, 'Codex Free 
 local codex_delta = calc_pace(codex_mixed_accounts, 'Codex')
 eq(codex_delta ~= nil, true, 'Codex pace calculation produces a value with mixed free/plus/pro')
 eq(math.floor(codex_delta + 0.5), 14, 'Codex Pro (400x) and Plus (20x) properly weight against Free (1x) in pace delta')
+
+local has_caution = renderer._test.account_has_caution_bar
+local b2_acct = {
+  provider = 'Backblaze', label = 'egress', plan_type = 'b2', stale = false,
+  windows = {
+    {
+      label = 'monthly', display_label = '1.27 / 1.5 TB (85%)',
+      used_percent = 85.0, reset_after_seconds = 1296000, window_seconds = 2592000,
+    },
+  },
+}
+eq(#get_row_windows(b2_acct), 1, 'Backblaze renders its monthly egress window')
+eq(has_caution(b2_acct, b2_acct.windows), true, 'Backblaze flags near-allowance egress (80-99%) as caution')
+eq(has_filled(b2_acct, b2_acct.windows), false, 'Backblaze at 85% is not yet filled/over')
+eq(has_caution({ provider = 'Codex', stale = false }, b2_acct.windows), false, 'caution highlight stays scoped to Backblaze')
+local b2_over = {
+  provider = 'Backblaze', label = 'egress', plan_type = 'b2', stale = false,
+  windows = {
+    {
+      label = 'monthly', display_label = '1.65 / 1.5 TB (+150 GB)',
+      used_percent = 110.0, reset_after_seconds = 1296000, window_seconds = 2592000,
+    },
+  },
+}
+eq(has_caution(b2_over, b2_over.windows), false, 'Backblaze over 100% escalates past caution')
+eq(has_filled(b2_over, b2_over.windows), true, 'Backblaze over 100% triggers filled/danger status')
+local b2_delta = calc_pace({ b2_acct }, 'Backblaze')
+eq(b2_delta ~= nil, true, 'Backblaze pace calculation produces a monthly delta')
+eq(math.floor(b2_delta + 0.5), 35, 'Backblaze pace delta compares used% against elapsed billing period')
 
 if failures > 0 then
   print(failures .. ' failure(s)')

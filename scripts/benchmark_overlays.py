@@ -190,6 +190,7 @@ def environment(root, display):
         "WEATHER_LATITUDE": "40", "WEATHER_LONGITUDE": "-75", "WEATHER_LOCATION_LABEL": "Fixture",
         "MINECRAFT_SERVER": "fixture.invalid:25565", "BILLING_AWS_ENABLED": "1", "OPENROUTER_API_KEY": "fixture",
         "OPENCODE_API_KEY": "fixture", "OPENCODE_WORKSPACE_ID": "wrk_fixture",
+        "B2_APPLICATION_KEY_ID": "fixture-key-id", "B2_APPLICATION_KEY": "fixture-app-key",
         "PRIMARY_WAIT_SECONDS": "0", "TZ": "UTC"})
     if (data / "accounts.py").is_file():
         env.update({"CLUSTERFORK_ACCOUNTS_SCRIPT": str(data / "accounts.py"), "CLUSTERFORK_PYTHON": sys.executable})

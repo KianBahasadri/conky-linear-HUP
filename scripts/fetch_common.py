@@ -170,6 +170,7 @@ USAGE_BAR_COLUMNS = (
     "windowSeconds",
     "accountId",
     "sourceName",
+    "displayLabel",
 )
 
 
@@ -217,6 +218,18 @@ def usage_render_tsv(output):
         )
 
     for bar in output.get("bars", []):
+        trailing = []
+        if bar.get("displayLabel"):
+            trailing = [
+                escape_tsv(bar.get("accountId") or ""),
+                escape_tsv(bar.get("sourceName", "")),
+                escape_tsv(bar["displayLabel"]),
+            ]
+        elif bar.get("accountId"):
+            trailing = [
+                escape_tsv(bar["accountId"]),
+                escape_tsv(bar.get("sourceName", "")),
+            ]
         lines.append(
             "\t".join(
                 [
@@ -231,10 +244,7 @@ def usage_render_tsv(output):
                     str(bar.get("resetAtEpoch", 0)),
                     str(bar.get("resetAfterSeconds", 0)),
                     str(bar.get("windowSeconds", 0)),
-                    *([
-                        escape_tsv(bar["accountId"]),
-                        escape_tsv(bar.get("sourceName", "")),
-                    ] if bar.get("accountId") else []),
+                    *trailing,
                 ]
             )
         )
@@ -262,6 +272,8 @@ def flatten_bars(accounts):
                     **({"accountId": account["accountId"],
                         "sourceName": window.get("sourceName", "")}
                        if account.get("accountId") and "freshness" in account else {}),
+                    **({"displayLabel": window["displayLabel"]}
+                       if window.get("displayLabel") else {}),
                 }
             )
     return bars
@@ -570,6 +582,7 @@ RATE_LIMIT_PANEL_RENDER_TSVS = (
     "cursor-usage-render.tsv",
     "gemini-usage-render.tsv",
     "opencode-usage-render.tsv",
+    "backblaze-usage-render.tsv",
 )
 
 

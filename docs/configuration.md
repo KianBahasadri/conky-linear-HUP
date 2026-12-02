@@ -74,6 +74,13 @@ outside its assigned region.
 | `COMMAND_CODE_AUTH_PATH` | Force a single Command Code auth file |
 | `COMMANDCODE_AUTH_PATH` | Alias for `COMMAND_CODE_AUTH_PATH` |
 | `COMMANDCODE_API_URL` | Override the Command Code API base URL |
+| `B2_APPLICATION_KEY_ID` | Backblaze B2 application key ID (unset with `B2_APPLICATION_KEY` to omit Backblaze) |
+| `B2_APPLICATION_KEY` | Backblaze B2 application key (read-only access to the reports bucket) |
+| `BACKBLAZE_USAGE_LABEL` | Row label shown for Backblaze B2 egress (default `egress`) |
+| `BACKBLAZE_REPORTS_BUCKET` | Optional reports bucket name override; otherwise auto-discovers `b2-reports-*` / `b2-reports` |
+| `BACKBLAZE_BILLING_CYCLE_DAY` | UTC day of month (`1`–`31`) when the B2 billing cycle resets (default `1`) |
+| `BACKBLAZE_API_URL` | Optional override for the B2 `b2_authorize_account` endpoint |
+| `BACKBLAZE_TIMEOUT_SECONDS` | Request timeout for B2 API and report CSV downloads (default `15`) |
 
 Pioneer env vars (`PIONEER_API_KEY`, `PIONEER_USAGE_LABEL`, `PIONEER_MONTHLY_CREDIT_LIMIT`) were removed with the Pioneer rate-limit panel integration.
 

@@ -53,18 +53,21 @@ ui.text = function(cr, value, x, y, opts)
     frame.footer = value
     frame.footers[#frame.footers + 1] = {value = value, x = x}
   end
-  frame.labels[#frame.labels + 1] = {value = value, x = x, y = y}
+  frame.labels[#frame.labels + 1] = {value = value, x = x, y = y, color = opts and opts.color or nil}
   return ui.width(cr, value, opts and opts.size)
 end
 ui.row = function(_, x, y, w, h)
   frame.rows[#frame.rows + 1] = {x = x, y = y, w = w, h = h}
 end
 ui.rect = function(_, x, y, w, h, color)
-  local rect = {x = x, y = y, w = w, h = h}
+  local rect = {x = x, y = y, w = w, h = h, color = color}
   assert(w > 0 and h > 0, 'rendered rectangles must have positive dimensions')
   assert(x >= 0 and y >= 0 and x + w <= width + 0.001 and y + h <= height + 0.001,
     'rendered rectangles must stay inside the panel')
   if color == ui.raised then frame.selected[#frame.selected + 1] = rect end
+  if h == 3 and color ~= ui.line then
+    frame.fills[#frame.fills + 1] = rect
+  end
   if color == ui.line and h == 3 then
     assert(current_account, 'quota bars must belong to an account')
     local bars = frame.bars[current_account] or {}
@@ -88,7 +91,7 @@ local renderer = dofile(root .. '/conky/rate-limit-panel-renderer.lua')(shared, 
 
 local function draw()
   frame = {
-    names = {}, name_widths = {}, labels = {}, bars = {}, selected = {}, rows = {},
+    names = {}, name_widths = {}, labels = {}, bars = {}, fills = {}, selected = {}, rows = {},
     icons = {}, marks = {}, lines = {}, footers = {},
   }
   current_account = nil
@@ -437,6 +440,45 @@ for _, text in ipairs(flush.labels) do
 end
 assert(flush_columns[0] and flush_columns[width / 2],
   'flush names must remain covered in both columns')
+
+-- Backblaze egress displays its usage/allowance readout with caution (80-99%)
+-- and danger (>=100%) coloring while keeping the Backblaze brand mark.
+local function assert_backblaze_state(used_pct, display_label, expected_color, label)
+  reset_fixture()
+  window_counts['egress'] = 1
+  files['backblaze-usage-render.tsv'] = table.concat({
+    'meta\tok\t1\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache\tbarColumns\taccount,planType,isSelected,window,usedPercent,remainingPercent,resetsAt,resetAtEpoch,resetAfterSeconds,windowSeconds,accountId,sourceName,displayLabel',
+    'account\tegress\tb2\t1\t1\t\t0',
+    table.concat({
+      'bar', 'egress', 'b2', '1', 'monthly',
+      tostring(used_pct), tostring(math.max(0, 100 - used_pct)), '',
+      tostring(now + 1296000), '1296000', '2592000', '', '', display_label,
+    }, '\t'),
+  }, '\n')
+  local result = draw()
+  local found_label, found_mark = false, false
+  for _, text in ipairs(result.labels) do
+    if text.value == display_label then
+      found_label = true
+      assert(text.color == (expected_color == ui.accent and ui.muted or expected_color),
+        label .. ': readout color must reflect state')
+    elseif text.value == 'egress' then
+      assert(text.color == (expected_color == ui.accent and ui.ink or expected_color),
+        label .. ': account label color must reflect state')
+    end
+  end
+  for _, mark in ipairs(result.marks) do
+    if mark.key == 'backblaze' then found_mark = true end
+  end
+  assert(found_label, label .. ': displayLabel must be rendered')
+  assert(found_mark, label .. ': backblaze mark must be drawn')
+  assert(#result.fills == 1 and result.fills[1].color == expected_color,
+    label .. ': bar fill color must match semantic severity')
+end
+
+assert_backblaze_state(25, '375 GB / 1.5 TB', ui.accent, 'Backblaze normal egress')
+assert_backblaze_state(85, '1.27 / 1.5 TB (85%)', ui.caution, 'Backblaze near-allowance egress')
+assert_backblaze_state(110, '1.65 / 1.5 TB (+150 GB)', ui.danger, 'Backblaze over-allowance egress')
 
 os.time = original_time
 print('rate-limit-panel responsive layout OK')

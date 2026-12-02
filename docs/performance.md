@@ -38,11 +38,11 @@ sudo; sampling and measured workloads then live in separate sibling groups.
 
 The benchmark runs the real launcher, Conky windows, Lua renderers, project
 Python, shell fetch loops and subprocesses. Each run has all panels enabled:
-nine windows per monitor. The current suite supervises fifteen loops: thirteen
+nine windows per monitor. The current suite supervises sixteen loops: fourteen
 data fetch loops, the desktop-theme watcher, and the shared GPU producer. The
-optimized reference supervises fourteen loops. OpenCode runs only in the current
-suite. The archived pre-optimization version used for rejection proof supervises
-thirteen
+optimized reference supervises fourteen loops. OpenCode and Backblaze run only
+in the current suite. The archived pre-optimization version used for rejection
+proof supervises thirteen
 and samples GPUs from each resource window. Sessions are merged into Git, as on
 the production desktop.
 
@@ -66,7 +66,7 @@ appropriate producer/loop count for each copied source version.
 [`benchmarks/fixtures.py`](../benchmarks/fixtures.py) generates versioned fixed
 data: sixteen Linear tasks, twelve real Git repositories with 48 files each
 (four dirty), six tmux sessions, two Codex and two Cursor cloud accounts, Gemini
-quota, an OpenCode Go usage response, 401 contribution days, weather and
+quota, an OpenCode Go usage response, a Backblaze B2 Daily Usage Report, 401 contribution days, weather and
 historical weather, Minecraft status, AWS and OpenRouter observations, fourteen
 900-point TCX runs, a real SQLite ZIP
 containing ninety weigh-ins, and two simulated GPUs with 32 DRM clients.

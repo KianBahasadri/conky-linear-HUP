@@ -136,7 +136,7 @@ def test_usage_render_tsv_golden_string():
         "observedAt,maxAgeSeconds,freshness,rateLimitResetsAvailable"
         "\tbarColumns\taccount,planType,isSelected,window,usedPercent,"
         "remainingPercent,resetsAt,resetAtEpoch,resetAfterSeconds,"
-        "windowSeconds,accountId,sourceName\n"
+        "windowSeconds,accountId,sourceName,displayLabel\n"
         "account\tacct\\\\one\tpro\t1\t1\t\t0\n"
         "bar\tacct\\\\one\tpro\t1\t5h\t12.3\t87.7\t2026-06-03T17:00:00+00:00\t1780506000\t18000\t18000\n"
     )
@@ -411,10 +411,45 @@ def test_rate_limit_account_count_from_cache_skips_removed_providers(tmp_path):
         "account\tdefault\tgo\t1\t1\t\t0\n",
         encoding="utf-8",
     )
+    (tmp_path / "backblaze-usage-render.tsv").write_text(
+        "account\tegress\tb2\t1\t1\t\t0\n",
+        encoding="utf-8",
+    )
     for name in ("pioneer", "claude", "grok", "commandcode"):
         (tmp_path / f"{name}-usage-render.tsv").write_text(
             f"account\t{name}\t\t1\t1\t\t0\n",
             encoding="utf-8",
         )
     (tmp_path / "not-a-render.txt").write_text("account\tignored\n", encoding="utf-8")
-    assert common.rate_limit_account_count_from_cache(tmp_path) == 4
+    assert common.rate_limit_account_count_from_cache(tmp_path) == 5
+
+
+def test_usage_render_tsv_preserves_display_label_column():
+    account = {
+        "label": "egress",
+        "planType": "b2",
+        "isSelected": True,
+        "ok": True,
+        "error": "",
+        "staleCache": False,
+        "windows": [
+            {
+                "label": "monthly",
+                "displayLabel": "300 GB / 1.5 TB",
+                "usedPercent": 20.0,
+                "remainingPercent": 80.0,
+                "resetsAt": "2027-01-01T00:00:00+00:00",
+                "resetAtEpoch": 1_798_761_600,
+                "resetAfterSeconds": 1_000_000,
+                "windowSeconds": 2_678_400,
+            }
+        ],
+    }
+    bars = common.flatten_bars([account])
+    lines = common.usage_render_tsv({"ok": True, "accounts": [account], "bars": bars}).splitlines()
+    meta_fields = lines[0].split("\t")
+    meta = dict(zip(meta_fields[1::2], meta_fields[2::2]))
+    bar_cols = meta["barColumns"].split(",")
+    bar_row = dict(zip(bar_cols, lines[2].split("\t")[1:]))
+    assert bar_row["window"] == "monthly"
+    assert bar_row["displayLabel"] == "300 GB / 1.5 TB"

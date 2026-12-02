@@ -195,6 +195,7 @@ def test_process_info_treats_a_vanished_process_as_absent(monkeypatch):
 def test_current_launcher_starts_the_opencode_loop():
     keys = fixtures.launcher_fetch_keys(benchmark.ROOT)
     assert "opencode" in keys
+    assert "backblaze" in keys
     assert len(keys) == 14 + POLICY["candidate_extra_fetch_loops"]
 
 

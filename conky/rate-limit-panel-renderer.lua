@@ -9,6 +9,7 @@ return function(shared, repo_root)
   local grok_usage_tsv_path = repo_root .. '/cache/grok-usage-render.tsv'
   local opencode_usage_tsv_path = repo_root .. '/cache/opencode-usage-render.tsv'
   local commandcode_usage_tsv_path = repo_root .. '/cache/commandcode-usage-render.tsv'
+  local backblaze_usage_tsv_path = repo_root .. '/cache/backblaze-usage-render.tsv'
   local usage_history_path = repo_root .. '/cache/rate-limit-usage-history.tsv'
   -- Local day boundary for the bar split. Must match scripts/fetch_common.py.
   local day_start_hour = 5
@@ -147,6 +148,7 @@ return function(shared, repo_root)
     windowSeconds = 11,
     accountId = 12,
     sourceName = 13,
+    displayLabel = 14,
   }
 
   local function parse_column_map(spec)
@@ -244,6 +246,7 @@ return function(shared, repo_root)
 
           local raw_label = column_value(fields, bar_columns, 'window') or ''
           local source_name = column_value(fields, bar_columns, 'sourceName')
+          local display_label = column_value(fields, bar_columns, 'displayLabel')
           local reset_at_epoch = tonumber(column_value(fields, bar_columns, 'resetAtEpoch')) or 0
           local reset_after_seconds = tonumber(
             column_value(fields, bar_columns, 'resetAfterSeconds')
@@ -256,6 +259,7 @@ return function(shared, repo_root)
             }),
             raw_label = source_name ~= nil and source_name ~= '' and source_name or raw_label,
             source_name = source_name,
+            display_label = display_label ~= '' and display_label or nil,
             used_percent = tonumber(column_value(fields, bar_columns, 'usedPercent')) or 0,
             remaining_percent = tonumber(column_value(fields, bar_columns, 'remainingPercent')) or 0,
             resets_at = column_value(fields, bar_columns, 'resetsAt') or '',
@@ -296,6 +300,10 @@ return function(shared, repo_root)
 
   local function read_commandcode_usage_tsv()
     return read_usage_tsv(commandcode_usage_tsv_path, 'CommandCode')
+  end
+
+  local function read_backblaze_usage_tsv()
+    return read_usage_tsv(backblaze_usage_tsv_path, 'Backblaze')
   end
 
   local function read_codex_usage_json()
@@ -416,6 +424,8 @@ return function(shared, repo_root)
       return 20
     elseif provider == 'opencode' then
       return 30
+    elseif provider == 'backblaze' then
+      return 32
     elseif provider == 'grok' then
       return 35
     elseif provider == 'commandcode' then
@@ -499,6 +509,18 @@ return function(shared, repo_root)
       end
       for _, account in ipairs(opencode_usage.accounts or {}) do
         account.provider = account.provider or 'OpenCode'
+        table.insert(usage.accounts, account)
+      end
+    end
+
+    local backblaze_usage = read_backblaze_usage_tsv()
+    if backblaze_usage then
+      usage.ok = usage.ok or backblaze_usage.ok
+      if usage.error == '' then
+        usage.error = backblaze_usage.error or ''
+      end
+      for _, account in ipairs(backblaze_usage.accounts or {}) do
+        account.provider = account.provider or 'Backblaze'
         table.insert(usage.accounts, account)
       end
     end
@@ -666,11 +688,24 @@ return function(shared, repo_root)
     return false
   end
 
+  local function account_has_caution_bar(account, wins)
+    if provider_name(account) ~= 'backblaze' then
+      return false
+    end
+    for _, window in ipairs(wins or {}) do
+      local pct = window.used_percent or 0
+      if not window_needs_refresh(account, window) and pct >= 80 and pct < 100 then
+        return true
+      end
+    end
+    return false
+  end
+
   local function get_row_windows(account)
     local provider = provider_name(account)
     local windows = account.windows or {}
 
-    if provider == 'grok' then
+    if provider == 'grok' or provider == 'backblaze' then
       for _, w in ipairs(windows) do
         if normalized_window_label(w) == 'monthly' then return { w } end
       end
@@ -802,7 +837,7 @@ return function(shared, repo_root)
               delta_count = delta_count + weight
             end
           end
-        elseif provider_lower == 'opencode' or provider_lower == 'commandcode' then
+        elseif provider_lower == 'opencode' or provider_lower == 'commandcode' or provider_lower == 'backblaze' then
           local monthly = find_monthly_window(account)
           if monthly then
             local pace = calculate_window_pace(monthly, window_duration(monthly))
@@ -832,7 +867,8 @@ return function(shared, repo_root)
   end
 
   local provider_labels = {Codex='Codex', Claude='Claude', Cursor='Cursor',
-    Gemini='Antigravity', Grok='Grok', OpenCode='OpenCode', CommandCode='Cmd'}
+    Gemini='Antigravity', Grok='Grok', OpenCode='OpenCode', CommandCode='Cmd',
+    Backblaze='Backblaze'}
   local window_labels = {
     ['5h'] = '', weekly = '', monthly = '', month = '',
     reserve = 'Reserve', argon = 'Argon', ['argon-weekly'] = 'Argon', ['argon-5h'] = 'Argon',
@@ -962,17 +998,23 @@ return function(shared, repo_root)
     local compact = by ~= nil
     local size = compact and 9 or 11
     local refresh = window_needs_refresh(account, window)
-    local used = shared.clamp(window.used_percent or 0, 0, 100)
+    local raw_used = window.used_percent or 0
+    local used = shared.clamp(raw_used, 0, 100)
+    local is_backblaze = provider_name(account) == 'backblaze'
+    local is_caution = is_backblaze and not refresh and raw_used >= 80 and raw_used < 100
     local norm_label = normalized_window_label(window)
-    local name = window_labels[norm_label]
-    if name == nil then
-      name = window_labels[window.label]
-    end
-    if name == nil then
-      name = window.label or ''
+    local name = window.display_label
+    if not name or name == '' then
+      name = window_labels[norm_label]
+      if name == nil then
+        name = window_labels[window.label]
+      end
+      if name == nil then
+        name = window.label or ''
+      end
     end
     local count = refresh and 'Refresh' or format_window_countdown(window)
-    local color = refresh and ui.caution or used >= 100 and ui.danger or ui.accent
+    local color = refresh and ui.caution or raw_used >= 100 and ui.danger or is_caution and ui.caution or ui.accent
     local bar_h = 3
     local offset = math.max(0, math.floor(((pitch or 16) - 16) / 2))
     by = by or (y + 7 + offset)
@@ -987,7 +1029,8 @@ return function(shared, repo_root)
     local bw = math.max(10, bx2 - bx)
 
     if nw > 0 then
-      ui.text(cr, name, x, text_y, {size = size, mono = true, color = used >= 100 and ui.danger or ui.muted})
+      local label_color = raw_used >= 100 and ui.danger or is_caution and ui.caution or ui.muted
+      ui.text(cr, name, x, text_y, {size = size, mono = true, color = label_color})
     end
     local count_color = refresh and ui.caution or ui.muted
     ui.text(cr, count, count_x, text_y, {size = size, mono = true, color = count_color})
@@ -1281,7 +1324,8 @@ return function(shared, repo_root)
             group.bottom = y + pitch
           end
           local has_filled_bar = account_has_filled_bar(account, wins)
-          local name_color = has_filled_bar and ui.danger or ui.ink
+          local has_caution_bar = account_has_caution_bar(account, wins)
+          local name_color = has_filled_bar and ui.danger or has_caution_bar and ui.caution or ui.ink
           local name_x = col_x + provider_width
           local marks_text = reset_marks(account)
           local marks_width = marks_text ~= '' and span_width(marks_text, nil) or 0
@@ -1405,6 +1449,7 @@ return function(shared, repo_root)
     _test = {read_ai_usage = read_ai_usage, sort_accounts = sort_accounts,
              account_is_stale = account_is_stale,
              account_has_filled_bar = account_has_filled_bar,
+             account_has_caution_bar = account_has_caution_bar,
              gemini_duration_columns = gemini_duration_columns,
              account_pitch = account_pitch,
              group_mark_baseline = group_mark_baseline,

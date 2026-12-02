@@ -94,6 +94,7 @@ GEMINI_FETCH_PID="$CACHE_DIR/gemini-fetch-loop.pid"
 GROK_FETCH_PID="$CACHE_DIR/grok-fetch-loop.pid"
 OPENCODE_FETCH_PID="$CACHE_DIR/opencode-fetch-loop.pid"
 COMMANDCODE_FETCH_PID="$CACHE_DIR/commandcode-fetch-loop.pid"
+BACKBLAZE_FETCH_PID="$CACHE_DIR/backblaze-fetch-loop.pid"
 MINECRAFT_FETCH_PID="$CACHE_DIR/minecraft-fetch-loop.pid"
 GITHUB_FETCH_PID="$CACHE_DIR/github-fetch-loop.pid"
 WEATHER_FETCH_PID="$CACHE_DIR/weather-fetch-loop.pid"
@@ -133,7 +134,7 @@ GENERATED_CONFIG_COUNT=0
 GENERATION_STAGE_DIR=""
 
 overlay_keys=(linear rate-limit-panel minecraft github weather thermometer resource-monitor billing git sessions)
-fetch_keys=(theme gpu linear codex cursor gemini opencode minecraft github weather workouts weight billing git sessions)
+fetch_keys=(theme gpu linear codex cursor gemini opencode backblaze minecraft github weather workouts weight billing git sessions)
 retired_fetch_keys=(claude grok commandcode)
 
 declare -A overlay_disabled_name=(
@@ -203,6 +204,7 @@ declare -A fetch_label=(
   [grok]="Grok"
   [opencode]="OpenCode Go"
   [commandcode]="Command Code"
+  [backblaze]="Backblaze B2"
   [minecraft]="Minecraft"
   [github]="GitHub"
   [weather]="Weather"
@@ -223,6 +225,7 @@ declare -A fetch_overlay_key=(
   [grok]="rate-limit-panel"
   [opencode]="rate-limit-panel"
   [commandcode]="rate-limit-panel"
+  [backblaze]="rate-limit-panel"
   [minecraft]="minecraft"
   [github]="github"
   [weather]="weather"
@@ -246,6 +249,7 @@ declare -A fetch_interval=(
   [grok]="$RATE_LIMIT_UNCHANGED_INTERVAL"
   [opencode]="$RATE_LIMIT_UNCHANGED_INTERVAL"
   [commandcode]="$RATE_LIMIT_UNCHANGED_INTERVAL"
+  [backblaze]="$RATE_LIMIT_UNCHANGED_INTERVAL"
   [minecraft]="$MINECRAFT_REFRESH_SECONDS"
   [github]="$GITHUB_REFRESH_SECONDS"
   [weather]="$WEATHER_REFRESH_SECONDS"
@@ -266,6 +270,7 @@ declare -A fetch_script=(
   [grok]="$ROOT/scripts/fetch_grok_usage.py"
   [opencode]="$ROOT/scripts/fetch_opencode_usage.py"
   [commandcode]="$ROOT/scripts/fetch_commandcode_usage.py"
+  [backblaze]="$ROOT/scripts/fetch_backblaze_usage.py"
   [minecraft]="$ROOT/scripts/fetch_minecraft_status.py"
   [github]="$ROOT/scripts/fetch_github_contributions.py"
   [weather]="$ROOT/scripts/fetch_weather.py"
@@ -286,6 +291,7 @@ declare -A fetch_pid_file=(
   [grok]="$GROK_FETCH_PID"
   [opencode]="$OPENCODE_FETCH_PID"
   [commandcode]="$COMMANDCODE_FETCH_PID"
+  [backblaze]="$BACKBLAZE_FETCH_PID"
   [minecraft]="$MINECRAFT_FETCH_PID"
   [github]="$GITHUB_FETCH_PID"
   [weather]="$WEATHER_FETCH_PID"
@@ -306,6 +312,7 @@ declare -A fetch_render_path=(
   [grok]="$CACHE_DIR/grok-usage-render.tsv"
   [opencode]="$CACHE_DIR/opencode-usage-render.tsv"
   [commandcode]="$CACHE_DIR/commandcode-usage-render.tsv"
+  [backblaze]="$CACHE_DIR/backblaze-usage-render.tsv"
   [minecraft]=""
   [github]=""
   [weather]=""
@@ -603,6 +610,7 @@ fetch_interval[gemini]="$RATE_LIMIT_UNCHANGED_INTERVAL"
 fetch_interval[grok]="$RATE_LIMIT_UNCHANGED_INTERVAL"
 fetch_interval[opencode]="$RATE_LIMIT_UNCHANGED_INTERVAL"
 fetch_interval[commandcode]="$RATE_LIMIT_UNCHANGED_INTERVAL"
+fetch_interval[backblaze]="$RATE_LIMIT_UNCHANGED_INTERVAL"
 fetch_interval[github]="$GITHUB_REFRESH_SECONDS"
 fetch_interval[weather]="$WEATHER_REFRESH_SECONDS"
 fetch_interval[workouts]="$WORKOUTS_REFRESH_SECONDS"
@@ -677,6 +685,7 @@ generate_config() {
         *"fetch_grok_usage.py"*) ;;
         *"fetch_opencode_usage.py"*) ;;
         *"fetch_commandcode_usage.py"*) ;;
+        *"fetch_backblaze_usage.py"*) ;;
         *"fetch_weather.py"*) ;;
         *"fetch_billing_usage.py"*) ;;
         *"fetch_git_status.py"*) ;;
