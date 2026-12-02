@@ -78,6 +78,11 @@ CONSOLE_AWS_BUDGET = {
     "BudgetLimit": {"Amount": "15.0", "Unit": "USD"},
     "TimeUnit": "MONTHLY",
     "BudgetType": "COST",
+    "CalculatedSpend": {
+        "ActualSpend": {"Amount": "0.02", "Unit": "USD"},
+        "ForecastedSpend": {"Amount": "0.50", "Unit": "USD"},
+    },
+    "LastUpdatedTime": datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc),
     "FilterExpression": {
         "Not": {
             "Dimensions": {
@@ -176,28 +181,40 @@ def test_select_aws_billing_alarm_ignores_per_service_metrics():
     assert threshold == Decimal("20")
 
 
-def test_resolve_aws_cap_prefers_budget_then_alarm(monkeypatch):
+def test_fetch_aws_usage_prefers_budget_then_alarm(monkeypatch):
+    period = billing.month_period(date(2026, 8, 21))
     monkeypatch.setattr(
         billing,
-        "fetch_aws_budget_cap",
-        lambda _timeout: (Decimal("15"), "My Monthly Cost Budget"),
+        "fetch_aws_budget",
+        lambda _period, _timeout: (Decimal("15"), "My Monthly Cost Budget", Decimal("0.02")),
     )
-    cap, source, name = billing.resolve_aws_cap(5)
-    assert (cap, source, name) == (
+    cap, current, source, name = billing.fetch_aws_usage(period, 5)
+    assert (cap, current, source, name) == (
         Decimal("15"),
+        Decimal("0.02"),
         "aws-budgets",
         "My Monthly Cost Budget",
     )
 
-    def no_budget(_timeout):
+    def no_budget(_period, _timeout):
         raise billing.ProviderError("no monthly account-wide COST budget in USD")
 
-    monkeypatch.setattr(billing, "fetch_aws_budget_cap", no_budget)
+    monkeypatch.setattr(billing, "fetch_aws_budget", no_budget)
     monkeypatch.setattr(
         billing, "fetch_aws_billing_alarm_cap", lambda _timeout: Decimal("12")
     )
-    cap, source, name = billing.resolve_aws_cap(5)
-    assert (cap, source, name) == (Decimal("12"), "aws-billing-alarm", "")
+    monkeypatch.setattr(
+        billing,
+        "fetch_aws_cloudwatch_current",
+        lambda _period, _timeout: Decimal("3.45"),
+    )
+    cap, current, source, name = billing.fetch_aws_usage(period, 5)
+    assert (cap, current, source, name) == (
+        Decimal("12"),
+        Decimal("3.45"),
+        "aws-billing-alarm",
+        "",
+    )
 
 
 def test_aws_session_kwargs_prefers_access_keys(monkeypatch):
@@ -226,34 +243,63 @@ def test_aws_enabled_by_access_key(monkeypatch):
     assert billing.aws_enabled() is True
 
 
-def test_fetch_aws_current_reads_unblended_cost(monkeypatch):
+def test_aws_budget_actual_spend_reads_usd_and_guards_month_rollover():
+    period = billing.month_period(date(2026, 8, 21))
+    assert billing.aws_budget_actual_spend(CONSOLE_AWS_BUDGET, period) == Decimal("0.02")
+
+    with pytest.raises(billing.ProviderError, match="CalculatedSpend.ActualSpend"):
+        billing.aws_budget_actual_spend({"BudgetName": "Empty"}, period)
+
+    with pytest.raises(billing.ProviderError, match="only USD caps are supported"):
+        billing.aws_budget_actual_spend(
+            {"CalculatedSpend": {"ActualSpend": {"Amount": "1.00", "Unit": "CAD"}}},
+            period,
+        )
+
+    stale_prev_month = {
+        **CONSOLE_AWS_BUDGET,
+        "LastUpdatedTime": datetime(2026, 7, 31, 23, 0, tzinfo=timezone.utc),
+    }
+    with pytest.raises(billing.ProviderError, match="current billing month"):
+        billing.aws_budget_actual_spend(stale_prev_month, period)
+
+
+def test_fetch_aws_cloudwatch_current_reads_latest_estimated_charges(monkeypatch):
     captured = {}
 
     class Client:
-        def get_cost_and_usage(self, **kwargs):
+        def get_metric_statistics(self, **kwargs):
             captured.update(kwargs)
             return {
-                "ResultsByTime": [
+                "Datapoints": [
                     {
-                        "Total": {
-                            "UnblendedCost": {"Amount": "8.41", "Unit": "USD"}
-                        }
-                    }
+                        "Timestamp": datetime(2026, 8, 18, 12, 0, tzinfo=timezone.utc),
+                        "Maximum": 6.10,
+                    },
+                    {
+                        "Timestamp": datetime(2026, 8, 19, 6, 0, tzinfo=timezone.utc),
+                        "Maximum": 8.41,
+                    },
                 ]
             }
 
-    monkeypatch.setattr(billing, "aws_client", lambda *_args, **_kwargs: Client())
-    amount = billing.fetch_aws_current(
+    monkeypatch.setattr(billing, "aws_client", lambda service, *_args, **_kwargs: (
+        Client() if service == "cloudwatch" else (_ for _ in ()).throw(AssertionError(f"unexpected service {service}"))
+    ))
+    amount = billing.fetch_aws_cloudwatch_current(
         billing.month_period(date(2026, 8, 19)), 5
     )
     assert amount == Decimal("8.41")
-    assert captured["Granularity"] == "MONTHLY"
-    assert captured["Metrics"] == ["UnblendedCost"]
-    assert captured["TimePeriod"] == {"Start": "2026-08-01", "End": "2026-08-20"}
+    assert captured["Namespace"] == "AWS/Billing"
+    assert captured["MetricName"] == "EstimatedCharges"
+    assert captured["Dimensions"] == [{"Name": "Currency", "Value": "USD"}]
+    assert captured["Statistics"] == ["Maximum"]
+    assert captured["StartTime"] >= datetime(2026, 8, 1, 0, 0, tzinfo=timezone.utc)
 
 
-def test_fetch_aws_budget_cap_paginates(monkeypatch):
+def test_fetch_aws_budget_paginates_and_never_calls_cost_explorer(monkeypatch):
     monkeypatch.delenv("BILLING_AWS_BUDGET_NAME", raising=False)
+    services_called = []
 
     class Paginator:
         def paginate(self, **kwargs):
@@ -266,6 +312,9 @@ def test_fetch_aws_budget_cap_paginates(monkeypatch):
                         "BudgetLimit": {"Amount": "40.0", "Unit": "USD"},
                         "TimeUnit": "MONTHLY",
                         "BudgetType": "COST",
+                        "CalculatedSpend": {
+                            "ActualSpend": {"Amount": "9.99", "Unit": "USD"}
+                        },
                     }
                 ]
             }
@@ -278,11 +327,20 @@ def test_fetch_aws_budget_cap_paginates(monkeypatch):
             assert name == "describe_budgets"
             return Paginator()
 
-    monkeypatch.setattr(billing, "aws_client", lambda *_args, **_kwargs: Client())
+    def fake_aws_client(service, *_args, **_kwargs):
+        services_called.append(service)
+        assert service == "budgets"
+        return Client()
+
+    monkeypatch.setattr(billing, "aws_client", fake_aws_client)
     monkeypatch.setattr(billing, "aws_account_id", lambda _timeout: "123456789012")
-    amount, name = billing.fetch_aws_budget_cap(5)
+    amount, name, current = billing.fetch_aws_budget(
+        billing.month_period(date(2026, 8, 21)), 5
+    )
     assert amount == Decimal("15.0")
     assert name == "My Monthly Cost Budget"
+    assert current == Decimal("0.02")
+    assert services_called == ["budgets"]
 
 
 def test_aws_try_wraps_sdk_errors():
@@ -290,22 +348,24 @@ def test_aws_try_wraps_sdk_errors():
         raise RuntimeError("AccessDenied")
 
     try:
-        billing.aws_try("get_cost_and_usage", boom)
+        billing.aws_try("describe_budgets", boom)
     except billing.ProviderError as error:
-        assert "get_cost_and_usage" in str(error)
+        assert "describe_budgets" in str(error)
         assert "AccessDenied" in str(error)
     else:
         raise AssertionError("expected ProviderError")
 
 
-def test_aws_provider_uses_live_budget_as_ceiling(monkeypatch):
+def test_aws_provider_uses_live_budget_as_ceiling(monkeypatch, tmp_path):
+    isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setattr(
         billing,
-        "fetch_aws_budget_cap",
-        lambda _timeout: (Decimal("15"), "My Monthly Cost Budget"),
-    )
-    monkeypatch.setattr(
-        billing, "fetch_aws_current", lambda *_args: Decimal("0.02")
+        "fetch_aws_budget",
+        lambda _period, _timeout: (
+            Decimal("15"),
+            "My Monthly Cost Budget",
+            Decimal("0.02"),
+        ),
     )
 
     provider = billing.aws_provider(billing.month_period(date(2026, 8, 21)), 5)
@@ -926,11 +986,8 @@ def test_collect_live_providers_share_one_period_end(monkeypatch, tmp_path):
     monkeypatch.setenv("BILLING_GITHUB_ACTIONS_ENABLED", "0")
     monkeypatch.setattr(
         billing,
-        "fetch_aws_budget_cap",
-        lambda *_args: (Decimal("25"), "Test"),
-    )
-    monkeypatch.setattr(
-        billing, "fetch_aws_current", lambda *_args: Decimal("8.41")
+        "fetch_aws_usage",
+        lambda *_args: (Decimal("25"), Decimal("8.41"), "aws-budgets", "Test"),
     )
     monkeypatch.setattr(
         billing,
@@ -983,11 +1040,8 @@ def _stub_collect_providers(monkeypatch, tmp_path, *, azure_daily=None):
     monkeypatch.setenv("BILLING_GITHUB_ACTIONS_ENABLED", "0")
     monkeypatch.setattr(
         billing,
-        "fetch_aws_budget_cap",
-        lambda *_args: (Decimal("25"), "Test"),
-    )
-    monkeypatch.setattr(
-        billing, "fetch_aws_current", lambda *_args: Decimal("8.41")
+        "fetch_aws_usage",
+        lambda *_args: (Decimal("25"), Decimal("8.41"), "aws-budgets", "Test"),
     )
     monkeypatch.setattr(
         billing,
@@ -1045,7 +1099,7 @@ def test_collect_does_not_store_stale_observations(monkeypatch, tmp_path):
     def fail_aws(*_args):
         raise billing.ProviderError("aws unavailable")
 
-    monkeypatch.setattr(billing, "fetch_aws_current", fail_aws)
+    monkeypatch.setattr(billing, "fetch_aws_usage", fail_aws)
     second = billing.collect(date(2026, 8, 19))
     aws = next(item for item in second["providers"] if item["id"] == "aws")
     stored = json.loads((tmp_path / "billing-history.json").read_text(encoding="utf-8"))
@@ -1157,11 +1211,8 @@ def test_collect_keeps_openrouter_v1_samples_when_migrating_the_store(
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setattr(
         billing,
-        "fetch_aws_budget_cap",
-        lambda *_args: (Decimal("25"), "Test"),
-    )
-    monkeypatch.setattr(
-        billing, "fetch_aws_current", lambda *_args: Decimal("8.41")
+        "fetch_aws_usage",
+        lambda *_args: (Decimal("25"), Decimal("8.41"), "aws-budgets", "Test"),
     )
 
     billing.collect(date(2026, 8, 19))
@@ -1566,13 +1617,8 @@ def test_aws_provider_uses_cache_when_valid(monkeypatch, tmp_path):
     # If it tries to make live API calls, fail the test
     monkeypatch.setattr(
         billing,
-        "resolve_aws_cap",
-        lambda _timeout: (_ for _ in ()).throw(AssertionError("should not call resolve_aws_cap")),
-    )
-    monkeypatch.setattr(
-        billing,
-        "fetch_aws_current",
-        lambda _period, _timeout: (_ for _ in ()).throw(AssertionError("should not call fetch_aws_current")),
+        "fetch_aws_usage",
+        lambda _period, _timeout: (_ for _ in ()).throw(AssertionError("should not call fetch_aws_usage")),
     )
 
     provider = billing.aws_provider(period, 30)
@@ -1608,13 +1654,8 @@ def test_aws_provider_fetches_fresh_when_cache_expired(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         billing,
-        "resolve_aws_cap",
-        lambda _timeout: (Decimal("50.0"), "aws-budgets", "My Budget"),
-    )
-    monkeypatch.setattr(
-        billing,
-        "fetch_aws_current",
-        lambda _period, _timeout: Decimal("22.50"),
+        "fetch_aws_usage",
+        lambda _period, _timeout: (Decimal("50.0"), Decimal("22.50"), "aws-budgets", "My Budget"),
     )
 
     provider = billing.aws_provider(period, 30)
@@ -1653,13 +1694,8 @@ def test_aws_provider_fetches_fresh_when_month_changes(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         billing,
-        "resolve_aws_cap",
-        lambda _timeout: (Decimal("50.0"), "aws-budgets", "My Budget"),
-    )
-    monkeypatch.setattr(
-        billing,
-        "fetch_aws_current",
-        lambda _period, _timeout: Decimal("0.50"),
+        "fetch_aws_usage",
+        lambda _period, _timeout: (Decimal("50.0"), Decimal("0.50"), "aws-budgets", "My Budget"),
     )
 
     provider = billing.aws_provider(period, 30)

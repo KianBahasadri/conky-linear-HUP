@@ -112,4 +112,4 @@ PY
 unset _BILLING_KEY_ID _BILLING_SECRET key_id secret
 
 printf 'Wrote BILLING_AWS_ACCESS_KEY_ID / BILLING_AWS_SECRET_ACCESS_KEY to %s\n' "$ENV_PATH"
-printf 'IAM user can only call Cost Explorer, Budgets, and CloudWatch DescribeAlarms.\n'
+printf 'IAM user can only call AWS Budgets and CloudWatch billing alarm/metric reads.\n'

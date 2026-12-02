@@ -362,6 +362,7 @@ def patch_globals(namespace, name):
             "latencyMs": 25, "version": "1.21", "players": ["Alex", "Sam", "Lee"]}
         namespace["query_pebblehost"] = lambda *_: {"serverInfoOk": True, "label": "Fixture server"}
     elif name == "fetch_billing_usage.py":
+        namespace["fetch_aws_usage"] = lambda *_: (Decimal(100), Decimal(22), "aws-budgets", "Fixture")
         namespace["resolve_aws_cap"] = lambda *_: (Decimal(100), "aws-budgets", "Fixture")
         namespace["fetch_aws_current"] = lambda *_: Decimal(22)
         namespace["fetch_openrouter_credits"] = lambda *_: {"balance": Decimal(40), "totalCredits": Decimal(100), "totalUsage": Decimal(60)}

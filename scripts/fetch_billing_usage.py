@@ -32,7 +32,7 @@ HISTORY_PATH = CACHE_DIR / "billing-history.json"
 AWS_CACHE_PATH = CACHE_DIR / "billing-aws-cache.json"
 AZURE_CACHE_PATH = CACHE_DIR / "billing-azure-cache.json"
 LOG_PATH = CACHE_DIR / "conky-billing.log"
-DEFAULT_AWS_CACHE_TTL_SECONDS = 86400  # 24 hours (AWS data updates once daily; $0.01 per query)
+DEFAULT_AWS_CACHE_TTL_SECONDS = 86400  # 24 hours (AWS Budgets refreshes a few times daily)
 AZURE_DAILY_COST_COOLDOWN_SECONDS = 6 * 60 * 60
 
 AWS_COLOR = "ffb454"
@@ -479,8 +479,8 @@ def aws_budget_is_account_wide(budget):
     return key == "RECORD_TYPE" and values and values <= {"Credit", "Refund"}
 
 
-def select_aws_monthly_cost_budget(budgets, named=""):
-    """Pick a monthly COST USD budget. Named wins; otherwise the smallest account-wide limit."""
+def _select_aws_monthly_cost_budget_entry(budgets, named=""):
+    """Pick a monthly COST USD budget entry. Named wins; otherwise smallest account-wide limit."""
     rows = [item for item in budgets or [] if isinstance(item, dict)]
     if named:
         match = next((item for item in rows if item.get("BudgetName") == named), None)
@@ -504,7 +504,7 @@ def select_aws_monthly_cost_budget(budgets, named=""):
         if amount <= 0:
             continue
         name = str(item.get("BudgetName") or "").strip()
-        candidates.append((amount, name))
+        candidates.append((amount, name, item))
 
     if named and not candidates:
         raise ProviderError(f"AWS budget {named!r} is not a monthly COST USD budget")
@@ -512,6 +512,48 @@ def select_aws_monthly_cost_budget(budgets, named=""):
         raise ProviderError("no monthly account-wide COST budget in USD")
     candidates.sort(key=lambda item: (item[0], item[1]))
     return candidates[0]
+
+
+def select_aws_monthly_cost_budget(budgets, named=""):
+    """Pick a monthly COST USD budget. Named wins; otherwise the smallest account-wide limit."""
+    amount, name, _budget = _select_aws_monthly_cost_budget_entry(budgets, named)
+    return amount, name
+
+
+def parse_aws_timestamp(value):
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def aws_budget_actual_spend(budget, period=None):
+    """Extract month-to-date USD spend from a Budgets DescribeBudgets record."""
+    if period is not None:
+        updated = parse_aws_timestamp(budget.get("LastUpdatedTime"))
+        if updated is not None and updated.date() < period["periodStart"]:
+            raise ProviderError(
+                "AWS budget has not refreshed for the current billing month yet"
+            )
+    calculated = budget.get("CalculatedSpend") or {}
+    actual = calculated.get("ActualSpend") or {}
+    if actual.get("Amount") in (None, ""):
+        raise ProviderError("AWS budget omitted CalculatedSpend.ActualSpend")
+    unit = str(actual.get("Unit") or "USD").upper()
+    if unit != "USD":
+        raise ProviderError(f"AWS returned {unit}; only USD caps are supported")
+    return as_decimal(actual.get("Amount"), "AWS amount")
 
 
 def select_aws_billing_alarm_threshold(alarms):
@@ -548,7 +590,7 @@ def select_aws_billing_alarm_threshold(alarms):
     return min(thresholds)
 
 
-def fetch_aws_budget_cap(timeout):
+def fetch_aws_budget(period, timeout):
     named = os.environ.get("BILLING_AWS_BUDGET_NAME", "").strip()
     client = aws_client("budgets", timeout)
     budgets = aws_paginate(
@@ -557,7 +599,9 @@ def fetch_aws_budget_cap(timeout):
         "Budgets",
         AccountId=aws_account_id(timeout),
     )
-    return select_aws_monthly_cost_budget(budgets, named)
+    amount, name, budget = _select_aws_monthly_cost_budget_entry(budgets, named)
+    current = aws_budget_actual_spend(budget, period)
+    return amount, name, current
 
 
 def fetch_aws_billing_alarm_cap(timeout):
@@ -566,41 +610,59 @@ def fetch_aws_billing_alarm_cap(timeout):
     return select_aws_billing_alarm_threshold(alarms)
 
 
-def resolve_aws_cap(timeout):
+def fetch_aws_cloudwatch_current(period, timeout):
+    """Read month-to-date USD EstimatedCharges from CloudWatch AWS/Billing (free tier)."""
+    month_start_utc = datetime.combine(
+        period["periodStart"], time.min, tzinfo=timezone.utc
+    )
+    now_utc = period["localNow"].astimezone(timezone.utc)
+    end_utc = max(now_utc, month_start_utc + timedelta(minutes=5))
+    start_utc = max(month_start_utc, end_utc - timedelta(hours=36))
+    if start_utc >= end_utc:
+        start_utc = month_start_utc
+    client = aws_client("cloudwatch", timeout, region=AWS_BILLING_REGION)
+    payload = aws_try(
+        "get_metric_statistics",
+        lambda: client.get_metric_statistics(
+            Namespace="AWS/Billing",
+            MetricName="EstimatedCharges",
+            Dimensions=[{"Name": "Currency", "Value": "USD"}],
+            StartTime=start_utc,
+            EndTime=end_utc,
+            Period=21600,
+            Statistics=["Maximum"],
+        ),
+    )
+    datapoints = [
+        item
+        for item in (payload.get("Datapoints") or [])
+        if isinstance(item, dict) and item.get("Maximum") is not None
+    ]
+    if not datapoints:
+        raise ProviderError(
+            "no AWS/Billing EstimatedCharges datapoints for the current month"
+        )
+    latest = max(
+        datapoints,
+        key=lambda item: parse_aws_timestamp(item.get("Timestamp"))
+        or datetime.min.replace(tzinfo=timezone.utc),
+    )
+    return as_decimal(latest.get("Maximum"), "AWS amount")
+
+
+def fetch_aws_usage(period, timeout):
     try:
-        amount, name = fetch_aws_budget_cap(timeout)
-        return amount, "aws-budgets", name
+        cap, name, current = fetch_aws_budget(period, timeout)
+        return cap, current, "aws-budgets", name
     except ProviderError as budget_error:
         try:
-            return fetch_aws_billing_alarm_cap(timeout), "aws-billing-alarm", ""
+            cap = fetch_aws_billing_alarm_cap(timeout)
+            current = fetch_aws_cloudwatch_current(period, timeout)
+            return cap, current, "aws-billing-alarm", ""
         except ProviderError as alarm_error:
             raise ProviderError(
                 f"{clean_error(budget_error)}; {clean_error(alarm_error)}"
             ) from alarm_error
-
-
-def fetch_aws_current(period, timeout):
-    query_end = min(period["today"] + timedelta(days=1), period["periodEndExclusive"])
-    client = aws_client("ce", timeout)
-    payload = aws_try(
-        "get_cost_and_usage",
-        lambda: client.get_cost_and_usage(
-            TimePeriod={
-                "Start": period["periodStart"].isoformat(),
-                "End": query_end.isoformat(),
-            },
-            Granularity="MONTHLY",
-            Metrics=["UnblendedCost"],
-        ),
-    )
-    rows = payload.get("ResultsByTime") or []
-    if not rows:
-        return Decimal(0)
-    value = ((rows[0].get("Total") or {}).get("UnblendedCost") or {})
-    unit = str(value.get("Unit") or "USD").upper()
-    if unit != "USD":
-        raise ProviderError(f"AWS returned {unit}; only USD caps are supported")
-    return as_decimal(value.get("Amount", 0), "AWS amount")
 
 
 def aws_enabled():
@@ -683,9 +745,8 @@ def aws_provider(period, timeout, force=False):
             provider["budgetName"] = cached_budget_name
         return provider
 
-    log_event("AWS: daily refresh needed or no cache; fetching fresh cost & budget data from AWS APIs...")
-    cap, cap_source, budget_name = resolve_aws_cap(timeout)
-    current = fetch_aws_current(period, timeout)
+    log_event("AWS: daily refresh needed or no cache; fetching fresh budget & spend data from AWS APIs...")
+    cap, current, cap_source, budget_name = fetch_aws_usage(period, timeout)
     store = load_observation_history()
     history = map_history_from_store(store, "aws", period)
     provider = metered_provider(

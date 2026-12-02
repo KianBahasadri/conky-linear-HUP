@@ -60,7 +60,7 @@
 - `cache/billing-usage.json`: full billing observations, normalized pressures, forecast details, data sources, and per-provider errors.
 - `cache/billing-usage-render.tsv`: compact affine-map input consumed by the Lua renderer; it contains no credentials.
 - `cache/billing-history.json`: dated observations for every billing provider. Each successful collect upserts that day's pressure (the affine map's past trail). OpenRouter samples also keep total-usage / balance for the burn-rate fallback. Retained from the earlier of month-start and 30 days ago.
-- `cache/billing-aws-cache.json`: last successful AWS Cost Explorer and Budgets response; daily cache (TTL `BILLING_AWS_CACHE_TTL_SECONDS`, default `86400s`) to avoid Cost Explorer API query charges.
+- `cache/billing-aws-cache.json`: last successful AWS Budgets (or CloudWatch billing fallback) response; daily cache (TTL `BILLING_AWS_CACHE_TTL_SECONDS`, default `86400s`).
 - `cache/billing-azure-cache.json`: subscription-scoped retry timestamp for the Azure daily Cost Management throttle cooldown; Usage Details remains live while the cooldown is active.
 
 ## Logs
@@ -98,7 +98,7 @@ settings are in [Configuration](configuration.md#launcher-lifecycle).
 - Workouts: `20s` (override with `WORKOUTS_REFRESH_SECONDS`); local parse of new or changed TCX files, with historical weather context
   fetched through the bounded cache described in [Exercise progression](run-analysis.md)
 - Weight: `20s` (override with `WEIGHT_REFRESH_SECONDS`); local openScale ZIP parse, no network
-- Billing: `900s` (override with `BILLING_REFRESH_SECONDS`); AWS Cost Explorer is cached daily (`86400s` / `BILLING_AWS_CACHE_TTL_SECONDS`) to avoid per-query API fees on daily-refreshed backend data
+- Billing: `900s` (override with `BILLING_REFRESH_SECONDS`); AWS Budgets is cached daily (`86400s` / `BILLING_AWS_CACHE_TTL_SECONDS`) to match AWS's billing refresh cadence without Cost Explorer fees
 - Sessions: `20s` (override with `SESSIONS_REFRESH_SECONDS`)
 - Git status: `30s` (override with `GIT_REFRESH_SECONDS`)
 - Git Actions pips: on the git fetch; cache `20s` while running, `180s` when completed, `300s` when empty

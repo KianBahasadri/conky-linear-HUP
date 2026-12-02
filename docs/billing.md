@@ -236,12 +236,14 @@ current installation. Auth is `blacksmith auth login`.
 
 ## Live sources
 
-- AWS uses boto3. Month-to-date spend is Cost Explorer
-  [`UnblendedCost`](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetCostAndUsage.html).
-  The 100% line is an account-wide monthly COST
-  [`BudgetLimit`](https://docs.aws.amazon.com/cost-management/latest/APIReference/API_budgets_DescribeBudgets.html)
-  when one exists, otherwise a CloudWatch billing-alarm threshold. Enable it
-  with `BILLING_AWS_ENABLED`; do not set a cap.
+- AWS uses boto3. When an account-wide monthly COST budget exists, both
+  month-to-date spend (`CalculatedSpend.ActualSpend`) and the 100% line
+  (`BudgetLimit`) come from a single free AWS Budgets
+  [`DescribeBudgets`](https://docs.aws.amazon.com/cost-management/latest/APIReference/API_budgets_DescribeBudgets.html)
+  call — Cost Explorer (`ce:GetCostAndUsage`, `$0.01`/request) is not called.
+  Without a budget, it falls back to a CloudWatch billing-alarm threshold and
+  `AWS/Billing` `EstimatedCharges`. Enable it with `BILLING_AWS_ENABLED`; do
+  not set a cap.
 - Azure uses the authenticated Azure CLI. Starting and remaining credits
   come from the billing-profile [Consumption credits](https://learn.microsoft.com/en-us/rest/api/consumption/credits/get)
   `currentBalance` and `estimatedBalance`. Month-to-date spend is their
@@ -271,8 +273,8 @@ listed in [Configuration](configuration.md#billing-forecast-panel).
 The overlay polls every 15 minutes unattended, so it cannot depend on an
 `aws login` / SSO session. Terraform creates IAM user
 `conky-billing-reader` with no console password and an inline policy that
-allows only `ce:GetCostAndUsage`, `budgets:ViewBudget`, and
-`cloudwatch:DescribeAlarms`. `scripts/apply_aws_billing_iam.sh` uses your
+allows only `budgets:ViewBudget`, `cloudwatch:DescribeAlarms`, and
+`cloudwatch:GetMetricStatistics`. `scripts/apply_aws_billing_iam.sh` uses your
 existing AWS identity once to create that user, then writes
 `BILLING_AWS_ACCESS_KEY_ID` and `BILLING_AWS_SECRET_ACCESS_KEY` into `.env`.
 Those keys take precedence; `BILLING_AWS_PROFILE` or the default boto3
@@ -282,12 +284,12 @@ holds the same secret; it is gitignored but is still sensitive local data.
 files are `0600` from their first write, repairs existing state permissions
 including on failed runs, and atomically replaces `.env` so an interruption
 cannot truncate the rest of the configuration. Rotate by replacing
-`aws_iam_access_key.billing_reader` and re-running the script. Cost Explorer / Budgets SDK calls are not gated on
+`aws_iam_access_key.billing_reader` and re-running the script. Budgets / CloudWatch SDK calls are not gated on
 the Billing console's "Activate IAM Access" toggle.
 
-AWS Cost Explorer queries are cached daily (`cache/billing-aws-cache.json`,
+AWS Budgets queries are cached daily (`cache/billing-aws-cache.json`,
 TTL `BILLING_AWS_CACHE_TTL_SECONDS` default `86400`) because AWS billing data
-refreshes once per day and each Cost Explorer API call incurs a $0.01 fee.
+refreshes only a few times per day.
 
 ## Placement and lifecycle
 

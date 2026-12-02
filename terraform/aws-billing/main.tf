@@ -21,12 +21,6 @@ resource "aws_iam_user_policy" "billing_reader" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "CostExplorerMonthToDate"
-        Effect   = "Allow"
-        Action   = ["ce:GetCostAndUsage"]
-        Resource = "*"
-      },
-      {
         # DescribeBudgets is a list call, so the resource has to be "*".
         Sid      = "ViewAccountBudgets"
         Effect   = "Allow"
@@ -34,9 +28,12 @@ resource "aws_iam_user_policy" "billing_reader" {
         Resource = "*"
       },
       {
-        Sid      = "ListBillingAlarms"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:DescribeAlarms"]
+        Sid    = "ReadBillingAlarms"
+        Effect = "Allow"
+        Action = [
+          "cloudwatch:DescribeAlarms",
+          "cloudwatch:GetMetricStatistics",
+        ]
         Resource = "*"
       },
     ]
