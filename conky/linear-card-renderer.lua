@@ -93,7 +93,7 @@ return function(shared, repo_root)
 
   local function height_spacer()
     local cards = visible_cards(read_cards().cards)
-    local columns = columns_for(conky_window and conky_window.width or 1136)
+    local columns = columns_for((conky_window and conky_window.width or 1136) / ui.current_scale())
     local rows = math.min(3, math.max(1, math.ceil(#cards / columns)))
     return string.format('${voffset %d}', rows * row_height)
   end

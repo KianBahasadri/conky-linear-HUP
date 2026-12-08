@@ -88,11 +88,20 @@ def make_launcher_repo(tmp_path: Path, xrandr_output: str = "") -> tuple[Path, P
 
     xrandr_path = tmp_path / "xrandr-output"
     xrandr_path.write_text(xrandr_output, encoding="utf-8")
+    xrdb_path = tmp_path / "xrdb-output"
+    xrdb_path.write_text("", encoding="utf-8")
     write_executable(
         bin_dir / "xrandr",
         """
         #!/usr/bin/env bash
         cat "$XRANDR_TEST_OUTPUT"
+        """,
+    )
+    write_executable(
+        bin_dir / "xrdb",
+        """
+        #!/usr/bin/env bash
+        cat "$XRDB_TEST_OUTPUT"
         """,
     )
     write_executable(
@@ -144,13 +153,16 @@ def make_launcher_repo(tmp_path: Path, xrandr_output: str = "") -> tuple[Path, P
 
 
 def launcher_env(repo: Path, bin_dir: Path, tmp_path: Path) -> dict[str, str]:
-    return {
+    env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "XRANDR_TEST_OUTPUT": str(tmp_path / "xrandr-output"),
+        "XRDB_TEST_OUTPUT": str(tmp_path / "xrdb-output"),
         "PROCESS_CALLS": str(tmp_path / "process-calls"),
         "CONKY_LIFECYCLE_LOCKED": "0",
     }
+    env.pop("CONKY_UI_SCALE", None)
+    return env
 
 
 def test_fetch_pid_classifier_requires_the_exact_sets_id_loop_shape(tmp_path):
@@ -1206,5 +1218,87 @@ def test_git_hooks_reload_live_overlays_on_merge_rebase_and_checkout(tmp_path):
     finally:
         os.killpg(conky_proc.pid, signal.SIGTERM)
         conky_proc.wait(timeout=5)
+
+
+def test_launcher_scales_hidpi_monitors_to_logical_coords_and_exports_ui_scale(tmp_path):
+    xrandr = (
+        "Monitors: 2\n"
+        " 0: +*eDP-1 3840/340x2400/210+0+0 eDP-1\n"
+        " 1: +DP-1 3840/950x2160/540+3840+0 DP-1\n"
+    )
+    repo, bin_dir = make_launcher_repo(tmp_path, xrandr)
+    (tmp_path / "xrdb-output").write_text("Xft.dpi:\t192\n", encoding="utf-8")
+    scale_log = tmp_path / "conky-scales"
+    write_executable(
+        bin_dir / "conky",
+        f"""
+        #!/usr/bin/env bash
+        printf '%s %s\\n' "${{CONKY_UI_SCALE:-unset}}" "$*" >> "{scale_log}"
+        """,
+    )
+    env = launcher_env(repo, bin_dir, tmp_path)
+    env.update(
+        {
+            "LINEAR_OVERLAY_ENABLED": "0",
+            "MINECRAFT_OVERLAY_ENABLED": "0",
+            "GITHUB_OVERLAY_ENABLED": "0",
+            "RATE_LIMIT_PANEL_ENABLED": "0",
+            "RESOURCE_MONITOR_OVERLAY_ENABLED": "0",
+            "BILLING_OVERLAY_ENABLED": "0",
+            "GIT_OVERLAY_ENABLED": "0",
+            "SESSIONS_OVERLAY_ENABLED": "0",
+            "WEATHER_OVERLAY_ENABLED": "1",
+        }
+    )
+
+    subprocess.run(
+        [str(repo / "scripts" / "start_conky_overlays.sh"), "--generate-only"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    weather0 = (repo / "conky" / "generated" / "weather-overlay-0.conkyrc").read_text(encoding="utf-8")
+    weather1 = (repo / "conky" / "generated" / "weather-overlay-1.conkyrc").read_text(encoding="utf-8")
+    # Logical 1920x1200 (head 0) and 1920x1080 (head 1), not double-scaled 3840x2400/2160.
+    assert "  gap_x = 136," in weather0
+    assert "  gap_y = 1080," in weather0
+    assert "  minimum_width = 188," in weather0
+    assert "  minimum_height = 112," in weather0
+    assert "  gap_x = 136," in weather1
+    assert "  gap_y = 960," in weather1
+
+    # Also confirm live launch exports CONKY_UI_SCALE=2 to each Conky process.
+    write_executable(
+        repo / "scripts" / "watch_desktop_theme.py",
+        "#!/usr/bin/env python3\nimport sys\nif '--once' not in sys.argv: import time; time.sleep(0.1)\n",
+    )
+    for fetcher in ("fetch_weather.py", "fetch_workouts.py", "fetch_weight.py"):
+        write_executable(repo / "scripts" / fetcher, "#!/usr/bin/env python3\n")
+    env["WEATHER_REFRESH_SECONDS"] = "3600"
+    env["WORKOUTS_REFRESH_SECONDS"] = "3600"
+    env["WEIGHT_REFRESH_SECONDS"] = "3600"
+    subprocess.run(
+        [str(repo / "scripts" / "start_conky_overlays.sh")],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    # Wait briefly for setsid conky stubs to write their lines.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if scale_log.exists() and len(scale_log.read_text(encoding="utf-8").splitlines()) >= 4:
+            break
+        time.sleep(0.05)
+    # Stop spawned background loops from this temp repo.
+    shutil.copy2(ROOT / "scripts" / "stop_conky_overlays.sh", repo / "scripts")
+    subprocess.run([str(repo / "scripts" / "stop_conky_overlays.sh")], check=True, env=env)
+
+    lines = scale_log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4
+    assert all(line.startswith("2 -c ") for line in lines)
+
 
 

@@ -158,4 +158,33 @@ assert(ui.width({}, 'PT ', 11) == 16, 'measurement must also preserve trailing s
 ui.text({}, 'PT', 0, 18, {size = 11, width = 12})
 assert(drawn_text == '...', 'a genuinely constrained project acronym still truncates')
 
+-- HiDPI scaling: ui.draw scales Cairo by conky_ui_scale and hands logical dimensions
+-- to the renderer callback, while leaving default 1x rendering unscaled.
+local scale_calls = {}
+local saved_cairo_scale = cairo_scale
+local saved_create, saved_destroy, saved_surface_destroy = cairo_create, cairo_destroy, cairo_surface_destroy
+local saved_window, saved_surface = conky_window, conky_surface
+cairo_scale = function(_, sx, sy) scale_calls[#scale_calls + 1] = {sx, sy} end
+cairo_create = function() return {} end
+cairo_destroy = function() end
+cairo_surface_destroy = function() end
+conky_surface = function() return {} end
+conky_window = {width = 376, height = 224}
+
+local got_w, got_h
+conky_ui_scale = 2
+ui.draw(function(_, w, h) got_w, got_h = w, h end)
+assert(#scale_calls == 1 and scale_calls[1][1] == 2 and scale_calls[1][2] == 2, 'ui.draw must scale Cairo at 2x')
+assert(got_w == 188 and got_h == 112, 'ui.draw must pass logical dimensions at 2x')
+
+scale_calls = {}
+conky_ui_scale = nil
+ui.draw(function(_, w, h) got_w, got_h = w, h end)
+assert(#scale_calls == 0, 'ui.draw must not call cairo_scale at 1x')
+assert(got_w == 376 and got_h == 224, 'ui.draw keeps raw dimensions at 1x')
+
+cairo_scale = saved_cairo_scale
+cairo_create, cairo_destroy, cairo_surface_destroy = saved_create, saved_destroy, saved_surface_destroy
+conky_window, conky_surface = saved_window, saved_surface
+
 print('design-system components OK')

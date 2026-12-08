@@ -568,3 +568,67 @@ def test_run_check_fails_for_a_conky_position_mismatch(monkeypatch):
     )
 
     assert render_desktop.run_check([window]) == 1
+
+
+def test_validate_monitors_accepts_optional_scale_and_rejects_bad_values():
+    monitors = render_desktop.validate_monitors(
+        [
+            {"index": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 3840, "height": 2400, "scale": 2},
+            {"index": 1, "name": "DP-1", "x": 3840, "y": 0, "width": 3840, "height": 2160, "scale": 1.0},
+        ],
+        "cached",
+    )
+    assert monitors[0]["scale"] == 2.0
+    assert "scale" not in monitors[1]
+
+    for bad_scale in (0, -2, True, "2", float("nan"), float("inf")):
+        with pytest.raises(render_desktop.RenderError, match="invalid scale"):
+            render_desktop.validate_monitors(
+                [{"index": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": bad_scale}],
+                "cached",
+            )
+
+
+def test_hidpi_window_geometry_matches_conky_xft_dpi_scaling():
+    config = {
+        "alignment": "top_left",
+        "gap_x": "136",
+        "gap_y": "1080",
+        "minimum_width": "188",
+        "maximum_width": "188",
+        "minimum_height": "112",
+        "border_width": "0",
+        "border_inner_margin": "0",
+        "border_outer_margin": "0",
+        "use_xft": "true",
+    }
+    head0 = {"index": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 3840, "height": 2400, "scale": 2.0}
+    head1 = {"index": 1, "name": "DP-1", "x": 3840, "y": 0, "width": 3840, "height": 2160, "scale": 2.0}
+
+    assert render_desktop.overlay_dpi_scale(config, head0) == 2.0
+    assert render_desktop.overlay_dpi_scale({**config, "use_xft": "false"}, head0) == 1.0
+
+    cw0, ch0 = render_desktop.content_size(config, -1, 2.0)
+    assert (cw0, ch0) == (376, 224)
+    assert render_desktop.window_rect(config, head0, cw0, ch0, 2.0) == (272, 2160, 376, 224)
+
+    config1 = {**config, "gap_y": "960"}
+    cw1, ch1 = render_desktop.content_size(config1, -1, 2.0)
+    assert render_desktop.window_rect(config1, head1, cw1, ch1, 2.0) == (4112, 1920, 376, 224)
+
+
+def test_xft_dpi_scale_parses_xrdb_and_falls_back_to_one(monkeypatch):
+    monkeypatch.setattr(render_desktop.shutil, "which", lambda name: "/usr/bin/xrdb")
+    monkeypatch.setattr(
+        render_desktop.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="Xft.dpi:\t192\n"),
+    )
+    assert render_desktop.xft_dpi_scale() == 2.0
+
+    monkeypatch.setattr(
+        render_desktop.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="Xft.antialias:\t1\n"),
+    )
+    assert render_desktop.xft_dpi_scale() == 1.0

@@ -67,6 +67,7 @@ MONITOR_LINE_RE = re.compile(
     r"(?P<x>[+-]\d+)(?P<y>[+-]\d+)"
 )
 MONITOR_SPEC_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
+XFT_DPI_RE = re.compile(r"^\s*Xft\.dpi:\s*([0-9]+(?:\.[0-9]+)?)\s*$", re.MULTILINE)
 
 
 class RenderError(Exception):
@@ -431,7 +432,22 @@ def validate_monitors(monitors, source):
             raise RenderError(f"{source} monitor {position} has no name")
 
         indexes.add(monitor["index"])
-        validated.append({field: monitor[field] for field in required})
+        entry = {field: monitor[field] for field in required}
+        if "scale" in monitor:
+            raw_scale = monitor["scale"]
+            if (
+                isinstance(raw_scale, bool)
+                or not isinstance(raw_scale, (int, float))
+                or not math.isfinite(raw_scale)
+                or raw_scale <= 0
+            ):
+                raise RenderError(
+                    f"{source} monitor {position} has an invalid scale"
+                )
+            scale_value = float(raw_scale)
+            if abs(scale_value - 1.0) > 1e-6:
+                entry["scale"] = scale_value
+        validated.append(entry)
 
     return validated
 
@@ -457,6 +473,25 @@ def write_monitor_cache(monitors):
         temporary_path.unlink(missing_ok=True)
 
 
+def xft_dpi_scale():
+    """Return the X11 Xft.dpi scaling factor (dpi / 96), or 1.0 when unset."""
+    if not shutil.which("xrdb"):
+        return 1.0
+    try:
+        result = subprocess.run(
+            ["xrdb", "-query"], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 1.0
+    if result.returncode != 0:
+        return 1.0
+    match = XFT_DPI_RE.search(result.stdout)
+    if not match:
+        return 1.0
+    scale = float(match.group(1)) / 96.0
+    return scale if math.isfinite(scale) and scale > 0 else 1.0
+
+
 def monitors_from_xrandr():
     if not shutil.which("xrandr"):
         return None
@@ -469,21 +504,23 @@ def monitors_from_xrandr():
     if result.returncode != 0:
         return None
 
+    scale = xft_dpi_scale()
     monitors = []
     for line in result.stdout.splitlines():
         match = MONITOR_LINE_RE.match(line)
         if not match:
             continue
-        monitors.append(
-            {
-                "index": int(match.group("index")),
-                "name": match.group("name").lstrip("+*"),
-                "x": int(match.group("x")),
-                "y": int(match.group("y")),
-                "width": int(match.group("width")),
-                "height": int(match.group("height")),
-            }
-        )
+        entry = {
+            "index": int(match.group("index")),
+            "name": match.group("name").lstrip("+*"),
+            "x": int(match.group("x")),
+            "y": int(match.group("y")),
+            "width": int(match.group("width")),
+            "height": int(match.group("height")),
+        }
+        if abs(scale - 1.0) > 1e-6:
+            entry["scale"] = scale
+        monitors.append(entry)
     return monitors or None
 
 
@@ -528,32 +565,46 @@ def detect_monitors(spec=None):
 # --- Geometry --------------------------------------------------------------
 
 
-def content_size(config, voffset):
+def overlay_dpi_scale(config, monitor):
+    """Scale factor Conky applies to geometry when Xft DPI scaling is active."""
+    scale = monitor.get("scale", 1.0) if monitor else 1.0
+    if abs(scale - 1.0) <= 1e-6:
+        return 1.0
+    if config.get("use_xft", "").strip().lower() == "true":
+        return scale
+    return 1.0
+
+
+def scale_px(value, scale):
+    return value if scale == 1.0 else round(value * scale)
+
+
+def content_size(config, voffset, dpi_scale=1.0):
     """Text-area size, before the border margins are added around it."""
-    width = config_int(config, "minimum_width", 0)
+    width = scale_px(config_int(config, "minimum_width", 0), dpi_scale)
     maximum_width = config_int(config, "maximum_width")
     if maximum_width:
-        width = min(width, maximum_width)
+        width = min(width, scale_px(maximum_width, dpi_scale))
 
-    height = config_int(config, "minimum_height", 0)
+    height = scale_px(config_int(config, "minimum_height", 0), dpi_scale)
     if voffset >= 0:
         # A ${voffset} spacer pushes the text area open to the requested height
         # plus the line the spacer itself occupies.
-        height = max(height, voffset + TEXT_LINE_HEIGHT_PX)
+        height = max(height, scale_px(voffset + TEXT_LINE_HEIGHT_PX, dpi_scale))
 
     return width, height
 
 
-def window_rect(config, monitor, content_w, content_h):
+def window_rect(config, monitor, content_w, content_h, dpi_scale=1.0):
     """Place a Conky window on the virtual desktop.
 
     gap_x/gap_y are measured from the monitor edge to the text area, and the
     window then extends `margin` further out on every side.
     """
     alignment = config.get("alignment", "top_left")
-    gap_x = config_int(config, "gap_x", 0)
-    gap_y = config_int(config, "gap_y", 0)
-    margin = window_margin(config)
+    gap_x = scale_px(config_int(config, "gap_x", 0), dpi_scale)
+    gap_y = scale_px(config_int(config, "gap_y", 0), dpi_scale)
+    margin = scale_px(window_margin(config), dpi_scale)
 
     if alignment.endswith("_right"):
         x = monitor["x"] + monitor["width"] - gap_x - content_w
@@ -623,16 +674,17 @@ def plan_windows(overlays, monitors, lua, cpath):
             skipped.append((overlay, f"xinerama_head {overlay['head']} has no monitor"))
             continue
 
-        content_w, content_h = content_size(overlay["config"], voffset)
+        dpi_scale = overlay_dpi_scale(overlay["config"], monitor)
+        content_w, content_h = content_size(overlay["config"], voffset, dpi_scale)
         if content_w <= 0 or content_h <= 0:
             skipped.append((overlay, "config has no minimum_width/minimum_height"))
             continue
 
         x, y, width, height = window_rect(
-            overlay["config"], monitor, content_w, content_h
+            overlay["config"], monitor, content_w, content_h, dpi_scale
         )
         windows.append({**overlay, "monitor": monitor, "x": x, "y": y,
-                        "width": width, "height": height})
+                        "width": width, "height": height, "ui_scale": dpi_scale})
 
     return windows, skipped
 
@@ -991,9 +1043,15 @@ def main(argv=None):
     if args.list:
         print(f"monitors ({monitor_source}):")
         for monitor in monitors:
+            scale_note = (
+                f" (scale {monitor['scale']:g}x)"
+                if monitor.get("scale", 1.0) != 1.0
+                else ""
+            )
             print(
                 f"  head {monitor['index']} {monitor['name']}: "
                 f"{geometry_text(monitor['width'], monitor['height'], monitor['x'], monitor['y'])}"
+                f"{scale_note}"
             )
         print(
             f"\ncanvas: {geometry_text(canvas_w, canvas_h, origin_x, origin_y)}"
@@ -1028,6 +1086,7 @@ def main(argv=None):
                     str(window["y"] - origin_y),
                     str(window["width"]),
                     str(window["height"]),
+                    f"{window.get('ui_scale', 1.0):g}",
                 ]
             )
         )

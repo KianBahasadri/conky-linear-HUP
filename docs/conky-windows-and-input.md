@@ -15,6 +15,19 @@ lacks the layer-shell protocol needed for native desktop overlay placement.
 Keep the backend explicit when adding templates. See Conky's
 [output backend settings](https://conky.cc/config_settings#output_backend).
 
+Under Xwayland on HiDPI or mixed-DPI GNOME sessions, `xrandr --listmonitors`
+reports monitor geometries scaled by `Xft.dpi / 96` (for example `2×` at
+`Xft.dpi: 192`). With `use_xft = true`, Conky 1.25 multiplies each config's
+`gap_x`, `gap_y`, `minimum_width`, `maximum_width`, and `minimum_height` by
+`Xft.dpi / 96` while keeping Cairo's device scale at `1`. To avoid double-scaled
+placement and half-size drawing, `scripts/start_conky_overlays.sh` detects the
+`Xft.dpi / 96` scale (overridable via `CONKY_UI_SCALE`), plans each monitor in
+logical pixels via `scripts/overlay_layout.py --scale`, and exports
+`CONKY_UI_SCALE` to launched Conky processes. `conky/design-system.lua`'s
+`ui.draw()` applies `cairo_scale` and passes logical dimensions to renderers,
+and `scripts/render_desktop.py` scales modelled X11 window rectangles and
+headless surfaces to match.
+
 The git overlay previously used `normal` plus `below` to work around a
 GNOME/Xwayland compositing issue at the leftmost monitor edge. That made the
 sticky repository list stay fixed above the workspace-switch animation.

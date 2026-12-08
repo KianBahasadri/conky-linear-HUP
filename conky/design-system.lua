@@ -29,6 +29,21 @@ return function(shared)
     sans = 'IBM Plex Sans', mono = 'IBM Plex Mono',
   }
   local theme_override = os.getenv('CONKY_OVERLAY_THEME')
+  local function parse_ui_scale(raw)
+    local value = tonumber(raw)
+    if not value or value ~= value or value <= 0 or value == math.huge then
+      return 1
+    end
+    return value
+  end
+  local env_ui_scale = parse_ui_scale(os.getenv('CONKY_UI_SCALE'))
+
+  function ui.current_scale()
+    if conky_ui_scale ~= nil then
+      return parse_ui_scale(conky_ui_scale)
+    end
+    return env_ui_scale
+  end
 
   function ui.refresh_theme()
     local theme = theme_override
@@ -680,8 +695,15 @@ return function(shared)
     local surface, owned = shared.create_surface()
     if not surface then return end
     local cr = cairo_create(surface)
+    local scale = ui.current_scale()
+    local width, height = conky_window.width, conky_window.height
+    if scale ~= 1 then
+      cairo_scale(cr, scale, scale)
+      width = width / scale
+      height = height / scale
+    end
     -- Cairo contexts are destroyed even if a renderer fails mid-frame.
-    local ok, err = pcall(callback, cr, conky_window.width, conky_window.height)
+    local ok, err = pcall(callback, cr, width, height)
     cairo_destroy(cr)
     if owned then cairo_surface_destroy(surface) end
     if not ok then error(err) end

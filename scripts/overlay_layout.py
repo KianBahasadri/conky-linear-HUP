@@ -2,6 +2,7 @@
 """Plan bounded Conky regions in monitor-local pixels, without fetching data."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 
@@ -45,8 +46,13 @@ def cache_counts(cache_dir):
             "providers": len(cache_object("billing-usage.json", cache_dir).get("providers") or [])}
 
 
-def plan(width, height, top=40, counts=None, env=None):
+def plan(width, height, top=40, counts=None, env=None, scale=1.0):
     """Size each region to its records, then spend the remainder on its rail."""
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"scale must be finite and positive: {scale}")
+    if scale != 1.0:
+        width = max(1, round(width / scale))
+        height = max(1, round(height / scale))
     counts, env = counts or {}, os.environ if env is None else env
     margin, gutter = 8, 24
     available = height - top - margin
@@ -170,8 +176,9 @@ def main():
     parser.add_argument("--width", type=int, required=True)
     parser.add_argument("--height", type=int, required=True)
     parser.add_argument("--top", type=int, default=40)
+    parser.add_argument("--scale", type=float, default=1.0)
     args = parser.parse_args()
-    windows = plan(args.width, args.height, args.top, cache_counts(ROOT / "cache"))
+    windows = plan(args.width, args.height, args.top, cache_counts(ROOT / "cache"), scale=args.scale)
     for key in KEYS:
         rect = windows[key]
         if any(v <= 0 for v in rect[2:]):

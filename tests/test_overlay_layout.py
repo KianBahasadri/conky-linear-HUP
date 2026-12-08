@@ -155,3 +155,19 @@ def test_repository_panel_reserves_the_full_rail_before_repositories_arrive(size
     assert y + h + 24 == empty["thermometer"][1]
     assert empty["thermometer"] == crowded["thermometer"]
     assert empty["weather"] == crowded["weather"]
+
+
+def test_scale_plans_in_logical_pixels_for_hidpi_xwayland_monitors():
+    scaled = overlay_layout.plan(3840, 2400, 40, {"accounts": 12}, {"MINECRAFT_OVERLAY_ENABLED": "0"}, scale=2.0)
+    logical = overlay_layout.plan(1920, 1200, 40, {"accounts": 12}, {"MINECRAFT_OVERLAY_ENABLED": "0"})
+    assert scaled == logical
+
+    scaled_secondary = overlay_layout.plan(3840, 2160, 8, {"accounts": 12}, {"MINECRAFT_OVERLAY_ENABLED": "0"}, scale=2.0)
+    logical_secondary = overlay_layout.plan(1920, 1080, 8, {"accounts": 12}, {"MINECRAFT_OVERLAY_ENABLED": "0"})
+    assert scaled_secondary == logical_secondary
+
+
+@pytest.mark.parametrize("bad_scale", [0, -1, float("nan"), float("inf")])
+def test_plan_rejects_nonpositive_or_nonfinite_scale(bad_scale):
+    with pytest.raises(ValueError, match="scale"):
+        overlay_layout.plan(1920, 1080, 40, {}, {}, scale=bad_scale)

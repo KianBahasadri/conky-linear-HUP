@@ -11,7 +11,7 @@
 --   plan   <spec>            spec lines: id  entrypoint  hook  spacer_fn  w  h
 --                            prints:     id  hook_present(1|0)  voffset(-1 none)
 --   render <spec> <out.png>  spec line 1: canvas  w  h  r  g  b  a  scale
---                            spec line n: window  entrypoint  hook  x  y  w  h
+--                            spec line n: window  entrypoint  hook  x  y  w  h  [ui_scale]
 --                            prints:      composited  <count drawn>
 --
 -- Windows are composited in spec order, so later lines land on top.
@@ -82,8 +82,9 @@ end
 -- Point the renderers at `surface`, load `entrypoint`, and hand back the hook.
 -- The entrypoint is re-loaded per window so every renderer instance is built
 -- against the conky_window it is about to draw into.
-local function load_hook(entrypoint, hook, width, height, surface)
+local function load_hook(entrypoint, hook, width, height, surface, ui_scale)
   conky_window = { width = width, height = height }
+  conky_ui_scale = (ui_scale and ui_scale ~= 1) and ui_scale or nil
   conky_surface = function()
     return surface
   end
@@ -159,11 +160,12 @@ local function run_render(rows, out_png)
       local entrypoint, hook = row[2], row[3]
       local x, y = tonumber(row[4]), tonumber(row[5])
       local w, h = math.floor(tonumber(row[6])), math.floor(tonumber(row[7]))
+      local ui_scale = tonumber(row[8]) or 1
 
       -- Each overlay draws into its own transparent surface, exactly like its
       -- ARGB Conky window, then gets composited over the background.
       local window_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h)
-      local fn, load_err = load_hook(entrypoint, hook, w, h, window_surface)
+      local fn, load_err = load_hook(entrypoint, hook, w, h, window_surface, ui_scale)
 
       if not fn then
         io.stderr:write(string.format('%s: %s\n', hook, tostring(load_err)))

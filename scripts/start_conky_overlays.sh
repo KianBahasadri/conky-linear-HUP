@@ -132,6 +132,7 @@ GENERATE_ONLY=0
 MONITOR_HAS_PRIMARY=0
 GENERATED_CONFIG_COUNT=0
 GENERATION_STAGE_DIR=""
+DISPLAY_SCALE="1"
 
 overlay_keys=(linear rate-limit-panel minecraft github weather thermometer resource-monitor billing git sessions)
 fetch_keys=(theme gpu linear codex cursor gemini opencode backblaze minecraft github weather workouts weight billing git sessions)
@@ -807,14 +808,106 @@ PY
   )
 }
 
+read_cached_display_scale() {
+  local cache_path="$CACHE_DIR/monitor-layout.json"
+  if [[ ! -f "$cache_path" ]]; then
+    printf '1\n'
+    return
+  fi
+  run_python - "$cache_path" <<'PY' 2>> "$LINEAR_LOG_PATH" || printf '1\n'
+import json
+import math
+import sys
+from pathlib import Path
+
+try:
+    monitors = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    print("1")
+    raise SystemExit(0)
+if isinstance(monitors, list):
+    for monitor in monitors:
+        if not isinstance(monitor, dict):
+            continue
+        raw = monitor.get("scale")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        scale = float(raw)
+        if math.isfinite(scale) and scale > 0:
+            if abs(scale - round(scale)) < 1e-6:
+                print(str(int(round(scale))))
+            else:
+                print(f"{scale:.4f}".rstrip("0").rstrip("."))
+            raise SystemExit(0)
+print("1")
+PY
+}
+
+detect_display_scale() {
+  local raw_override="${CONKY_UI_SCALE:-}"
+  local parsed
+  if [[ -n "$raw_override" ]]; then
+    parsed="$(
+      run_python - "$raw_override" <<'PY' 2>/dev/null || printf 'invalid\n'
+import math
+import sys
+try:
+    scale = float(sys.argv[1])
+except ValueError:
+    print("invalid")
+    raise SystemExit(0)
+if not math.isfinite(scale) or scale <= 0:
+    print("invalid")
+elif abs(scale - round(scale)) < 1e-6:
+    print(str(int(round(scale))))
+else:
+    print(f"{scale:.4f}".rstrip("0").rstrip("."))
+PY
+    )"
+    if [[ "$parsed" == "invalid" || -z "$parsed" ]]; then
+      log_overlay linear "invalid CONKY_UI_SCALE=$raw_override; using 1"
+      printf '1\n'
+    else
+      printf '%s\n' "$parsed"
+    fi
+    return
+  fi
+
+  if ! command -v xrdb >/dev/null 2>&1; then
+    printf '1\n'
+    return
+  fi
+
+  local xrdb_output
+  xrdb_output="$(xrdb -query 2>/dev/null || true)"
+  run_python - "$xrdb_output" <<'PY' 2>> "$LINEAR_LOG_PATH" || printf '1\n'
+import math
+import re
+import sys
+
+match = re.search(r"(?m)^\s*Xft\.dpi:\s*([0-9]+(?:\.[0-9]+)?)\s*$", sys.argv[1])
+if not match:
+    print("1")
+    raise SystemExit(0)
+dpi = float(match.group(1))
+scale = dpi / 96.0
+if not math.isfinite(scale) or scale <= 0:
+    print("1")
+elif abs(scale - round(scale)) < 1e-6:
+    print(str(int(round(scale))))
+else:
+    print(f"{scale:.4f}".rstrip("0").rstrip("."))
+PY
+}
+
 declare -A layout_x=() layout_y=() layout_width=() layout_height=()
 
 resolve_monitor_layout() {
-  local monitor_width="$1" monitor_height="$2" top="$3"
+  local monitor_width="$1" monitor_height="$2" top="$3" scale="${4:-1}"
   local layout_path="$GENERATION_STAGE_DIR/monitor-layout.tsv"
   local key x y width height
   run_python "$SCRIPT_DIR/overlay_layout.py" --width "$monitor_width" \
-    --height "$monitor_height" --top "$top" > "$layout_path"
+    --height "$monitor_height" --top "$top" --scale "$scale" > "$layout_path"
   layout_x=() layout_y=() layout_width=() layout_height=()
   while IFS=$'\t' read -r key x y width height; do
     [[ -n "${overlay_config[$key]+present}" ]] || return 1
@@ -825,9 +918,9 @@ resolve_monitor_layout() {
 }
 
 stage_monitor() {
-  local monitor_index="$1" monitor_width="$2" monitor_height="$3" top="$4"
+  local monitor_index="$1" monitor_width="$2" monitor_height="$3" top="$4" monitor_scale="${5:-1}"
   local key config_path
-  resolve_monitor_layout "$monitor_width" "$monitor_height" "$top"
+  resolve_monitor_layout "$monitor_width" "$monitor_height" "$top" "$monitor_scale"
   for key in "${overlay_keys[@]}"; do
     overlay_enabled "$key" || continue
     # Sessions still fetch independently; only their separate window disappears
@@ -837,7 +930,7 @@ stage_monitor() {
     generate_config "${overlay_config[$key]}" "$config_path" "${monitor_index/fallback/0}" \
       "${layout_x[$key]}" "${layout_y[$key]}" "${layout_height[$key]}" "${layout_width[$key]}"
     GENERATED_CONFIG_COUNT=$((GENERATED_CONFIG_COUNT + 1))
-    log_overlay "$key" "generated monitor=$monitor_index size=${layout_width[$key]}x${layout_height[$key]} position=${layout_x[$key]},${layout_y[$key]} config=$config_path"
+    log_overlay "$key" "generated monitor=$monitor_index size=${layout_width[$key]}x${layout_height[$key]} position=${layout_x[$key]},${layout_y[$key]} scale=$monitor_scale config=$config_path"
     if [[ "$GENERATE_ONLY" -eq 0 ]]; then
       queue_overlay_launch "$key" "$monitor_index" "$config_path"
     fi
@@ -862,17 +955,24 @@ launch_queued_overlays() {
   for index in "${!queued_launch_keys[@]}"; do
     key="${queued_launch_keys[$index]}"
     config_path="${queued_launch_configs[$index]}"
-    setsid conky -c "$config_path" >> "${overlay_log_path[$key]}" 2>&1 < /dev/null &
+    CONKY_UI_SCALE="$DISPLAY_SCALE" setsid conky -c "$config_path" >> "${overlay_log_path[$key]}" 2>&1 < /dev/null &
     log_overlay "$key" "launched ${queued_launch_notes[$index]} pid=$!"
   done
 }
 
 monitor_lines=()
 read_monitor_lines monitor_lines
-if [[ "$GENERATE_ONLY" -eq 1 && "${#monitor_lines[@]}" -eq 0 ]]; then
+if [[ "${#monitor_lines[@]}" -gt 0 ]]; then
+  DISPLAY_SCALE="$(detect_display_scale)"
+elif [[ "$GENERATE_ONLY" -eq 1 ]]; then
   read_cached_monitor_lines monitor_lines
   if [[ "${#monitor_lines[@]}" -gt 0 ]]; then
     log_overlay linear "xrandr unavailable; generating from cached monitor layout"
+    if [[ -n "${CONKY_UI_SCALE:-}" ]]; then
+      DISPLAY_SCALE="$(detect_display_scale)"
+    else
+      DISPLAY_SCALE="$(read_cached_display_scale)"
+    fi
   fi
 fi
 
@@ -887,12 +987,13 @@ for line in "${monitor_lines[@]}"; do
   if [[ "$line" =~ ^[[:space:]]*[0-9]+:[[:space:]]*[^[:space:]]*\* ]] || { [[ "$MONITOR_HAS_PRIMARY" -eq 0 ]] && [[ "$index" -eq "$LINEAR_PRIMARY_MONITOR_INDEX" ]]; }; then
     top=40
   fi
-  stage_monitor "$index" "$width" "$monitor_height" "$top"
+  stage_monitor "$index" "$width" "$monitor_height" "$top" "$DISPLAY_SCALE"
   index=$((index + 1))
 done
 if [[ "$index" -eq 0 ]]; then
   log_overlay linear "no monitors detected; generating one fallback monitor"
-  stage_monitor fallback 1920 1080 40
+  DISPLAY_SCALE="1"
+  stage_monitor fallback 1920 1080 40 1
   index=1
 fi
 
@@ -934,4 +1035,4 @@ else
   launch_queued_overlays
 fi
 
-log_overlay linear "finished; generated_configs=$GENERATED_CONFIG_COUNT monitors=$index"
+log_overlay linear "finished; generated_configs=$GENERATED_CONFIG_COUNT monitors=$index display_scale=$DISPLAY_SCALE"
