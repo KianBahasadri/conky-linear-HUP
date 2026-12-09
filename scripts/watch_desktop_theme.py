@@ -2,9 +2,11 @@
 """Share GNOME's current light/dark preference with every Conky window."""
 
 import argparse
+import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from fetch_common import atomic_write_text
@@ -77,6 +79,11 @@ def watch_theme(path: Path = THEME_PATH) -> int:
         monitor.wait()
 
 
+def display_watcher_enabled() -> bool:
+    raw = os.environ.get("CONKY_DISPLAY_WATCHER_ENABLED", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off", "disabled"}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="write the current theme and exit")
@@ -84,9 +91,36 @@ def main(argv=None) -> int:
     if args.once:
         update_theme()
         return 0
+    stop_event = threading.Event()
+    display_thread: threading.Thread | None = None
+
+    def _handle_sigterm(*_args):
+        stop_event.set()
+        raise SystemExit(0)
+
     # Let standalone termination run watch_theme's child-process cleanup too.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    return watch_theme()
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    if display_watcher_enabled():
+        try:
+            import watch_display_layout
+        except ImportError:
+            watch_display_layout = None
+        if watch_display_layout is not None:
+            display_thread = threading.Thread(
+                target=watch_display_layout.watch_loop,
+                kwargs={"root": ROOT, "stop_event": stop_event},
+                name="display-layout-watcher",
+                daemon=True,
+            )
+            display_thread.start()
+
+    try:
+        return watch_theme()
+    finally:
+        stop_event.set()
+        if display_thread is not None:
+            display_thread.join(timeout=2.0)
 
 
 if __name__ == "__main__":

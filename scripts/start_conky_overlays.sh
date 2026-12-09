@@ -128,11 +128,15 @@ RATE_LIMIT_UNCHANGED_INTERVAL="${RATE_LIMIT_UNCHANGED_INTERVAL:-300}"
 RATE_LIMIT_RECENT_CHANGE_WINDOW="${RATE_LIMIT_RECENT_CHANGE_WINDOW:-600}"
 CONKY_LOG_MAX_BYTES="${CONKY_LOG_MAX_BYTES:-5242880}"
 CONKY_LOG_ROTATIONS="${CONKY_LOG_ROTATIONS:-2}"
+CONKY_DISPLAY_WATCHER_ENABLED="${CONKY_DISPLAY_WATCHER_ENABLED:-1}"
+export CONKY_DISPLAY_WATCHER_ENABLED
+DISPLAY_STATE_PATH="$CACHE_DIR/display-layout-state.json"
 GENERATE_ONLY=0
 MONITOR_HAS_PRIMARY=0
 GENERATED_CONFIG_COUNT=0
 GENERATION_STAGE_DIR=""
 DISPLAY_SCALE="1"
+USED_FALLBACK_MONITOR=0
 
 overlay_keys=(linear rate-limit-panel minecraft github weather thermometer resource-monitor billing git sessions)
 fetch_keys=(theme gpu linear codex cursor gemini opencode backblaze minecraft github weather workouts weight billing git sessions)
@@ -193,6 +197,7 @@ declare -a generated_config_targets=()
 declare -a queued_launch_keys=()
 declare -a queued_launch_configs=()
 declare -a queued_launch_notes=()
+declare -a detected_monitor_specs=()
 
 declare -A fetch_label=(
   [theme]="Desktop theme"
@@ -978,21 +983,34 @@ fi
 
 index=0
 for line in "${monitor_lines[@]}"; do
-  if [[ ! "$line" =~ ([0-9]+)\/[0-9]+x([0-9]+)\/[0-9]+([+-][0-9]+)([+-][0-9]+) ]]; then
+  if [[ ! "$line" =~ ^[[:space:]]*[0-9]+:[[:space:]]*([^[:space:]]+)[[:space:]]+([0-9]+)\/[0-9]+x([0-9]+)\/[0-9]+([+-][0-9]+)([+-][0-9]+)(.*)$ ]]; then
     continue
   fi
-  width="${BASH_REMATCH[1]}"
-  monitor_height="${BASH_REMATCH[2]}"
+  marker_name="${BASH_REMATCH[1]}"
+  width="${BASH_REMATCH[2]}"
+  monitor_height="${BASH_REMATCH[3]}"
+  mon_x="${BASH_REMATCH[4]}"
+  mon_y="${BASH_REMATCH[5]}"
+  trailing="${BASH_REMATCH[6]}"
+  trailing="${trailing#"${trailing%%[![:space:]]*}"}"
+  trailing="${trailing%%[[:space:]]*}"
+  monitor_name="${trailing:-${marker_name#[+*]}}"
+  monitor_name="${monitor_name#[+*]}"
+  is_primary=0
   top=8
   if [[ "$line" =~ ^[[:space:]]*[0-9]+:[[:space:]]*[^[:space:]]*\* ]] || { [[ "$MONITOR_HAS_PRIMARY" -eq 0 ]] && [[ "$index" -eq "$LINEAR_PRIMARY_MONITOR_INDEX" ]]; }; then
     top=40
+    is_primary=1
   fi
+  detected_monitor_specs+=("$index"$'\t'"$monitor_name"$'\t'"$width"$'\t'"$monitor_height"$'\t'"$mon_x"$'\t'"$mon_y"$'\t'"$is_primary")
   stage_monitor "$index" "$width" "$monitor_height" "$top" "$DISPLAY_SCALE"
   index=$((index + 1))
 done
 if [[ "$index" -eq 0 ]]; then
   log_overlay linear "no monitors detected; generating one fallback monitor"
   DISPLAY_SCALE="1"
+  USED_FALLBACK_MONITOR=1
+  detected_monitor_specs=("0"$'\t'"fallback"$'\t'"1920"$'\t'"1080"$'\t'"0"$'\t'"0"$'\t'"1")
   stage_monitor fallback 1920 1080 40 1
   index=1
 fi
@@ -1020,6 +1038,30 @@ else
   log_overlay linear "stopped existing matching Conky processes"
   rotate_oversized_logs
   rm -f "$CACHE_DIR/gpu-usage.tsv"
+
+  if (( ${#queued_launch_configs[@]} > 0 )) && [[ -f "$SCRIPT_DIR/watch_display_layout.py" ]]; then
+    reload_reason="${CONKY_DISPLAY_RELOAD_REASON:-manual}"
+    health_retries=0
+    if [[ "$reload_reason" == "health" && "${CONKY_DISPLAY_HEALTH_RETRIES:-}" =~ ^[0-9]+$ ]]; then
+      health_retries="${CONKY_DISPLAY_HEALTH_RETRIES}"
+    fi
+    state_args=(
+      --write-state "$DISPLAY_STATE_PATH"
+      --display-scale "$DISPLAY_SCALE"
+      --reload-reason "$reload_reason"
+      --health-retries "$health_retries"
+    )
+    if (( USED_FALLBACK_MONITOR == 1 )); then
+      state_args+=(--fallback)
+    fi
+    for spec in "${detected_monitor_specs[@]}"; do
+      state_args+=(--monitor "$spec")
+    done
+    for cfg in "${queued_launch_configs[@]}"; do
+      state_args+=(--config "$cfg")
+    done
+    run_python "$SCRIPT_DIR/watch_display_layout.py" "${state_args[@]}" >> "$CACHE_DIR/conky-display.log" 2>&1
+  fi
 
   if (( ${#queued_launch_configs[@]} > 0 )); then
     run_python "$SCRIPT_DIR/watch_desktop_theme.py" --once >> "$CACHE_DIR/conky-theme.log" 2>&1

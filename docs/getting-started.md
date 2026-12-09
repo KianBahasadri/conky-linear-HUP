@@ -46,3 +46,9 @@ never fails the calling git command.
 ## Iterating on overlays
 
 After editing anything under `conky/` (Lua renderers, entrypoints, or `*.conkyrc`), re-run `./scripts/start_conky_overlays.sh` so `conky/generated/*.conkyrc` is regenerated from the templates and the live Conky windows reload. This is how the user sees the change on the desktop — always do it after a conky change, then verify with `uv run python scripts/render_desktop.py` per [Desktop render](desktop-render.md) (or `--generate-only` for a headless check).
+
+## Automatic display and resume recovery
+
+When live overlays start, `start_conky_overlays.sh` writes the detected monitor topology, UI scale, and expected `.conkyrc` paths to `cache/display-layout-state.json`. The resident [desktop theme watcher](../scripts/watch_desktop_theme.py) runs a background thread from [watch_display_layout.py](../scripts/watch_display_layout.py) (controlled by `CONKY_DISPLAY_WATCHER_ENABLED=1`) that listens for X11 RandR events, detects suspend/resume clock jumps, and verifies live Conky window counts and Xinerama head bounds.
+
+If a monitor connects/disconnects, `Xft.dpi` changes, the system wakes from sleep, or Conky clamps a secondary-monitor window onto head `0`, the watcher debounces the change and launches a detached `./scripts/start_conky_overlays.sh` reload (logged to `cache/conky-display.log`, with bounded retries on repeated health-check failures). Run `uv run python scripts/watch_display_layout.py --check` to inspect live topology and X11 window health on demand.

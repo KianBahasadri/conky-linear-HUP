@@ -1301,4 +1301,203 @@ def test_launcher_scales_hidpi_monitors_to_logical_coords_and_exports_ui_scale(t
     assert all(line.startswith("2 -c ") for line in lines)
 
 
+def _setup_display_watcher_repo(tmp_path: Path, xrandr_text: str):
+    repo, bin_dir = make_launcher_repo(tmp_path, xrandr_text)
+    for name in (
+        "stop_conky_overlays.sh",
+        "watch_desktop_theme.py",
+        "watch_display_layout.py",
+        "fetch_common.py",
+    ):
+        shutil.copy2(ROOT / "scripts" / name, repo / "scripts")
+    write_executable(
+        bin_dir / "uv",
+        """
+        #!/usr/bin/env bash
+        while [[ "$1" != "python" ]]; do shift; done
+        shift
+        exec python "$@"
+        """,
+    )
+    write_executable(
+        bin_dir / "gsettings",
+        """
+        #!/usr/bin/env python3
+        import signal
+        import sys
+        if sys.argv[1] == "monitor":
+            while True:
+                signal.pause()
+        print("'prefer-dark'" if sys.argv[-1] == "color-scheme" else "'Adwaita'")
+        """,
+    )
+    for fetcher in ("fetch_weather.py", "fetch_workouts.py", "fetch_weight.py"):
+        write_executable(repo / "scripts" / fetcher, "#!/usr/bin/env python3\n")
+    env = launcher_env(repo, bin_dir, tmp_path)
+    env.update(
+        {
+            f"{key.upper().replace('-', '_')}_OVERLAY_ENABLED": "0"
+            for key in OVERLAY_KEYS
+        }
+    )
+    env.update(
+        {
+            "RATE_LIMIT_PANEL_ENABLED": "0",
+            "WEATHER_OVERLAY_ENABLED": "1",
+            "WEATHER_REFRESH_SECONDS": "3600",
+            "WORKOUTS_REFRESH_SECONDS": "3600",
+            "WEIGHT_REFRESH_SECONDS": "3600",
+        }
+    )
+    return repo, bin_dir, env
+
+
+def test_launcher_writes_display_layout_state_on_live_start_only(tmp_path):
+    xrandr = (
+        "Monitors: 2\n"
+        " 0: +*eDP-1 3840/340x2400/210+0+0 eDP-1\n"
+        " 1: +DP-1 3840/950x2160/540+3840+0 DP-1\n"
+    )
+    repo, _bin_dir, env = _setup_display_watcher_repo(tmp_path, xrandr)
+    (tmp_path / "xrdb-output").write_text("Xft.dpi:\t192\n", encoding="utf-8")
+    state_path = repo / "cache" / "display-layout-state.json"
+
+    subprocess.run(
+        [str(repo / "scripts" / "start_conky_overlays.sh"), "--generate-only"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert not state_path.exists()
+
+    try:
+        subprocess.run(
+            [str(repo / "scripts" / "start_conky_overlays.sh")],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                **env,
+                "CONKY_DISPLAY_WATCHER_ENABLED": "0",
+                "CONKY_DISPLAY_RELOAD_REASON": "health",
+                "CONKY_DISPLAY_HEALTH_RETRIES": "2",
+            },
+            timeout=30,
+        )
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert state["display_scale"] == "2"
+        assert state["fallback"] is False
+        assert state["reload_reason"] == "health"
+        assert state["consecutive_health_reloads"] == 2
+        assert [m["name"] for m in state["monitors"]] == ["eDP-1", "DP-1"]
+        assert len(state["expected_configs"]) == 4
+
+        subprocess.run(
+            [str(repo / "scripts" / "start_conky_overlays.sh")],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                **env,
+                "CONKY_DISPLAY_WATCHER_ENABLED": "0",
+                "CONKY_DISPLAY_RELOAD_REASON": "topology",
+                "CONKY_DISPLAY_HEALTH_RETRIES": "2",
+            },
+            timeout=30,
+        )
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert state["reload_reason"] == "topology"
+        assert state["consecutive_health_reloads"] == 0
+    finally:
+        subprocess.run(
+            [str(repo / "scripts" / "stop_conky_overlays.sh")],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+
+
+def test_display_watcher_automatically_reloads_live_overlays_on_monitor_hotplug(tmp_path):
+    dual_xrandr = (
+        "Monitors: 2\n"
+        " 0: +*eDP-1 3840/340x2400/210+0+0 eDP-1\n"
+        " 1: +DP-1 3840/950x2160/540+3840+0 DP-1\n"
+    )
+    single_xrandr = "Monitors: 1\n 0: +*eDP-1 3840/340x2400/210+0+0 eDP-1\n"
+    repo, _bin_dir, env = _setup_display_watcher_repo(tmp_path, dual_xrandr)
+    (tmp_path / "xrdb-output").write_text("Xft.dpi:\t192\n", encoding="utf-8")
+    env.update(
+        {
+            "DISPLAY": "",
+            "CONKY_DISPLAY_POLL_SECONDS": "0.15",
+            "CONKY_DISPLAY_DEBOUNCE_SECONDS": "0.05",
+            "CONKY_DISPLAY_COOLDOWN_SECONDS": "0.05",
+            "CONKY_DISPLAY_STARTUP_GRACE_SECONDS": "0.1",
+        }
+    )
+
+    state_path = repo / "cache" / "display-layout-state.json"
+    weather0 = repo / "conky" / "generated" / "weather-overlay-0.conkyrc"
+    weather1 = repo / "conky" / "generated" / "weather-overlay-1.conkyrc"
+    pid_file = repo / "cache" / "theme-fetch-loop.pid"
+    theme_script = repo / "scripts" / "watch_desktop_theme.py"
+
+    def wait_for(predicate, timeout_s=15.0):
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.05)
+        raise AssertionError("timed out waiting for expected display watcher state")
+
+    try:
+        subprocess.run(
+            [str(repo / "scripts" / "start_conky_overlays.sh")],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        assert weather0.exists() and weather1.exists()
+        assert len(json.loads(state_path.read_text(encoding="utf-8"))["monitors"]) == 2
+        wait_for(lambda: lifecycle_status(pid_file, theme_script, repo) == "owned")
+
+        # Unplug DP-1 -> watcher must spawn detached reload and prune weather1.
+        (tmp_path / "xrandr-output").write_text(single_xrandr, encoding="utf-8")
+        wait_for(
+            lambda: state_path.exists()
+            and len(json.loads(state_path.read_text(encoding="utf-8"))["monitors"]) == 1
+            and not weather1.exists()
+        )
+        state_1 = json.loads(state_path.read_text(encoding="utf-8"))
+        assert state_1["reload_reason"] == "topology"
+        wait_for(lambda: lifecycle_status(pid_file, theme_script, repo) == "owned")
+
+        # Replug DP-1 -> new watcher must reload again and restore weather1.
+        (tmp_path / "xrandr-output").write_text(dual_xrandr, encoding="utf-8")
+        wait_for(
+            lambda: state_path.exists()
+            and len(json.loads(state_path.read_text(encoding="utf-8"))["monitors"]) == 2
+            and weather1.exists()
+        )
+        state_2 = json.loads(state_path.read_text(encoding="utf-8"))
+        assert state_2["reload_reason"] == "topology"
+        assert state_2["consecutive_health_reloads"] == 0
+    finally:
+        subprocess.run(
+            [str(repo / "scripts" / "stop_conky_overlays.sh")],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    assert not pid_file.exists()
+
+
 
