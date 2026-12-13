@@ -176,6 +176,131 @@ def test_normalize_windows_with_retrieve_user_quota_summary_free():
     assert windows[1]["windowSeconds"] == gemini.WEEK_SECONDS
 
 
+def test_normalize_windows_preserves_dedicated_opus_and_claude_groups_separately():
+    now = datetime(2026, 6, 12, 20, 0, tzinfo=timezone.utc)
+    payload = {
+        "groups": [
+            {
+                "displayName": "Gemini Models",
+                "description": "Gemini Flash, Gemini Pro",
+                "buckets": [
+                    {
+                        "bucketId": "gemini-5h",
+                        "window": "5h",
+                        "resetTime": "2026-06-13T01:00:00Z",
+                        "remainingFraction": 0.9,
+                    },
+                    {
+                        "bucketId": "gemini-weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-06-19T20:00:00Z",
+                        "remainingFraction": 0.8,
+                    },
+                ],
+            },
+            {
+                "displayName": "Claude and GPT models",
+                "description": "Claude Sonnet, GPT-OSS",
+                "buckets": [
+                    {
+                        "bucketId": "3p-5h",
+                        "window": "5h",
+                        "resetTime": "2026-06-13T01:00:00Z",
+                        "remainingFraction": 0.7,
+                    },
+                    {
+                        "bucketId": "3p-weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-06-19T20:00:00Z",
+                        "remainingFraction": 0.6,
+                    },
+                ],
+            },
+            {
+                "displayName": "Claude Opus",
+                "description": "Dedicated Claude Opus pool",
+                "buckets": [
+                    {
+                        "bucketId": "opus-5h",
+                        "window": "5h",
+                        "resetTime": "2026-06-13T01:00:00Z",
+                        "remainingFraction": 0.5,
+                    },
+                    {
+                        "bucketId": "opus-weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-06-19T20:00:00Z",
+                        "remainingFraction": 0.4,
+                    },
+                ],
+            },
+            {
+                "displayName": "Claude Models",
+                "description": "Dedicated Claude pool",
+                "buckets": [
+                    {
+                        "bucketId": "weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-06-19T20:00:00Z",
+                        "remainingFraction": 0.25,
+                    },
+                ],
+            },
+        ]
+    }
+
+    windows = gemini.normalize_windows(payload, now, is_pro=True)
+
+    assert [window["label"] for window in windows] == [
+        "gemini-5h",
+        "gemini-weekly",
+        "other-5h",
+        "other-weekly",
+        "opus-5h",
+        "opus-weekly",
+        "claude-weekly",
+    ]
+    by_label = {window["label"]: window["usedPercent"] for window in windows}
+    assert by_label["other-5h"] == 30.0
+    assert by_label["other-weekly"] == 40.0
+    assert by_label["opus-5h"] == 50.0
+    assert by_label["opus-weekly"] == 60.0
+    assert by_label["claude-weekly"] == 75.0
+
+
+def test_normalize_windows_preserves_opus_bucket_inside_third_party_group():
+    now = datetime(2026, 6, 12, 20, 0, tzinfo=timezone.utc)
+    payload = {
+        "groups": [
+            {
+                "displayName": "Third-Party Models",
+                "description": "Mixed third-party models",
+                "buckets": [
+                    {
+                        "bucketId": "3p-5h",
+                        "window": "5h",
+                        "resetTime": "2026-06-13T01:00:00Z",
+                        "remainingFraction": 0.9,
+                    },
+                    {
+                        "bucketId": "claude-opus-weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-06-19T20:00:00Z",
+                        "remainingFraction": 0.3,
+                    },
+                ],
+            }
+        ]
+    }
+
+    windows = gemini.normalize_windows(payload, now, is_pro=True)
+
+    assert [(w["label"], w["usedPercent"]) for w in windows] == [
+        ("other-5h", 10.0),
+        ("opus-weekly", 70.0),
+    ]
+
+
 def test_normalize_windows_free_tier_combines_into_two_bars():
     now = datetime(2026, 6, 12, 20, 0, tzinfo=timezone.utc)
     payload = {

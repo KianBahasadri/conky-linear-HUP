@@ -420,7 +420,23 @@ def normalize_windows(payload, fetched_at=None, is_pro=True):
             group_name = str(group.get("displayName", "")).lower()
             is_argon_group = "argon" in group_name
             is_gemini_group = "gemini" in group_name and not is_argon_group
-            prefix = "argon" if is_argon_group else ("gemini" if is_gemini_group else "other")
+            is_opus_group = "opus" in group_name
+            is_combined_3p = any(
+                token in group_name for token in ("gpt", "openai", "3p", "other")
+            )
+            is_claude_group = (
+                "claude" in group_name and not is_opus_group and not is_combined_3p
+            )
+            if is_argon_group:
+                prefix = "argon"
+            elif is_gemini_group:
+                prefix = "gemini"
+            elif is_opus_group:
+                prefix = "opus"
+            elif is_claude_group:
+                prefix = "claude"
+            else:
+                prefix = "other"
 
             def bucket_sort_key(b):
                 w = str(b.get("window", "")).lower()
@@ -441,13 +457,25 @@ def normalize_windows(payload, fetched_at=None, is_pro=True):
                 remaining_fraction = max(0.0, min(1.0, as_float(bucket.get("remainingFraction"))))
                 window_type = str(bucket.get("window", "")).lower()
                 bucket_id = str(bucket.get("bucketId", "")).lower()
+                bucket_name = str(bucket.get("displayName", "")).lower()
                 is_5h = "5h" in window_type or "5h" in bucket_id
                 window_sec = FIVE_HOUR_SECONDS if is_5h else WEEK_SECONDS
                 reset_after_seconds = max(0, reset_at - now)
                 used_percent = round((1 - remaining_fraction) * 100, 1)
+                is_3p_bucket = any(
+                    token in bucket_id for token in ("gpt", "openai", "3p", "other")
+                )
 
                 if prefix == "argon" or "argon" in bucket_id:
                     label = "argon-5h" if is_5h else "argon"
+                elif prefix == "opus" or "opus" in bucket_id or "opus" in bucket_name:
+                    label = "opus-5h" if is_5h else "opus-weekly"
+                elif (
+                    prefix == "claude"
+                    or ("claude" in bucket_id and not is_3p_bucket)
+                    or ("claude" in bucket_name and not is_combined_3p and not is_3p_bucket)
+                ):
+                    label = "claude-5h" if is_5h else "claude-weekly"
                 else:
                     label = f"{prefix}-5h" if is_5h else f"{prefix}-weekly"
 

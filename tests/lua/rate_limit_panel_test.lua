@@ -435,6 +435,116 @@ local b2_delta = calc_pace({ b2_acct }, 'Backblaze')
 eq(b2_delta ~= nil, true, 'Backblaze pace calculation produces a monthly delta')
 eq(math.floor(b2_delta + 0.5), 35, 'Backblaze pace delta compares used% against elapsed billing period')
 
+-- Gemini companion Claude/Opus window selection, entry emission, history matching, and pace averaging.
+local get_opus_windows = renderer._test.get_gemini_opus_windows
+local build_entries = renderer._test.build_entries
+
+local pro_with_both = {
+  provider = 'Gemini', label = 'kian', plan_type = 'pro',
+  windows = {
+    { label = 'gemini-5h', used_percent = 10, reset_after_seconds = 9000, window_seconds = 18000 },
+    { label = 'gemini-weekly', used_percent = 10, reset_after_seconds = 302400, window_seconds = 604800 },
+    { label = 'argon', used_percent = 20, reset_after_seconds = 302400, window_seconds = 604800 },
+    { label = 'other-5h', used_percent = 30, reset_after_seconds = 9000, window_seconds = 18000 },
+    { label = 'other-weekly', used_percent = 40, reset_after_seconds = 302400, window_seconds = 604800 },
+    { label = 'opus-5h', used_percent = 50, reset_after_seconds = 9000, window_seconds = 18000 },
+    { label = 'opus-weekly', used_percent = 60, reset_after_seconds = 302400, window_seconds = 604800 },
+  },
+}
+local pro_primary = get_row_windows(pro_with_both)
+eq(#pro_primary, 3, 'Gemini Pro primary row keeps gemini-5h, gemini-weekly, and argon')
+eq(pro_primary[1].label, 'gemini-5h', 'Pro primary first window is gemini-5h')
+eq(pro_primary[2].label, 'gemini-weekly', 'Pro primary second window is gemini-weekly')
+eq(pro_primary[3].label, 'argon', 'Pro primary third window is argon')
+
+local pro_opus = get_opus_windows(pro_with_both)
+eq(#pro_opus, 2, 'Gemini Pro companion row selects 5h and weekly Claude/Opus windows')
+eq(pro_opus[1].label, 'opus-5h', 'Pro companion prefers dedicated opus-5h over other-5h')
+eq(pro_opus[2].label, 'opus-weekly', 'Pro companion prefers dedicated opus-weekly over other-weekly')
+
+local pro_3p_only = {
+  provider = 'Gemini', label = 'kian2', plan_type = 'pro',
+  windows = {
+    { label = 'gemini-5h', used_percent = 10 },
+    { label = '3p-weekly', used_percent = 25 },
+    { label = '3p-5h', used_percent = 15 },
+  },
+}
+local pro_3p_opus = get_opus_windows(pro_3p_only)
+eq(#pro_3p_opus, 2, 'Gemini Pro companion falls back to 3p-5h and 3p-weekly')
+eq(pro_3p_opus[1].label, '3p-5h', 'Pro companion 5h falls back to 3p-5h')
+eq(pro_3p_opus[2].label, '3p-weekly', 'Pro companion weekly falls back to 3p-weekly')
+
+local free_with_opus = {
+  provider = 'Gemini', label = 'baba', plan_type = 'free',
+  windows = {
+    { label = 'gemini-weekly', used_percent = 40, reset_after_seconds = 302400, window_seconds = 604800 },
+    { label = 'other-5h', used_percent = 10, reset_after_seconds = 9000, window_seconds = 18000 },
+    { label = 'other-weekly', used_percent = 70, reset_after_seconds = 302400, window_seconds = 604800 },
+    { label = 'claude-weekly', used_percent = 65, reset_after_seconds = 302400, window_seconds = 604800 },
+  },
+}
+local free_primary = get_row_windows(free_with_opus)
+eq(#free_primary, 1, 'Gemini Free primary row keeps only gemini-weekly')
+eq(free_primary[1].label, 'gemini-weekly', 'Free primary row label is gemini-weekly')
+local free_opus = get_opus_windows(free_with_opus)
+eq(#free_opus, 1, 'Gemini Free companion row keeps only one weekly Claude/Opus bar')
+eq(free_opus[1].label, 'claude-weekly', 'Free companion prefers claude-weekly over other-weekly')
+
+local free_fallback_other = {
+  provider = 'Gemini', label = 'baba_fb', plan_type = 'free',
+  windows = {
+    { label = 'gemini', used_percent = 20 },
+    { label = 'other', used_percent = 30 },
+  },
+}
+eq(#get_opus_windows(free_fallback_other), 1, 'Gemini Free companion accepts retrieveUserQuota other fallback')
+eq(get_opus_windows(free_fallback_other)[1].label, 'other', 'Free fallback keeps other label')
+
+local gemini_no_opus = {
+  provider = 'Gemini', label = 'solo', plan_type = 'pro',
+  windows = {
+    { label = 'gemini-5h', used_percent = 10 },
+    { label = 'gemini-weekly', used_percent = 20 },
+  },
+}
+local built = build_entries({ gemini_no_opus, pro_with_both, free_with_opus }, 1040)
+eq(#built, 5, 'build_entries emits companion rows only for Gemini accounts with Claude/Opus windows')
+eq(built[1].account.label, 'solo', 'solo emits primary row')
+eq(built[1].companion_mark, nil, 'primary row has no companion mark')
+eq(built[2].account.label, 'kian', 'kian emits primary row')
+eq(built[2].companion_mark, nil, 'kian primary row has no companion mark')
+eq(built[3].account.label, 'kian', 'kian companion row immediately follows kian primary row')
+eq(built[3].companion_mark, 'claude', 'kian companion row carries claude mark')
+eq(built[3].pitch, 16, 'wide companion row keeps 16px pitch')
+eq(built[4].account.label, 'baba', 'baba emits primary row')
+eq(built[5].account.label, 'baba', 'baba companion row immediately follows baba primary row')
+eq(built[5].companion_mark, 'claude', 'baba companion row carries claude mark')
+local built_narrow = build_entries({ pro_with_both }, 608)
+eq(built_narrow[2].pitch, 24, 'narrow single-column companion row uses 24px pitch')
+
+-- Pace averaging: kian (Pro, weight 20) displays 5 windows:
+-- gemini-5h (10%, exp 50% -> -40), gemini-weekly (10% -> -40), argon (20% -> -30),
+-- opus-5h (50% -> 0), opus-weekly (60% -> +10). Avg = (-40 -40 -30 + 0 + 10) / 5 = -20%.
+-- baba (Free, weight 1) displays 2 windows:
+-- gemini-weekly (40% -> -10), claude-weekly (65% -> +15). Avg = (-10 + 15) / 2 = +2.5%.
+-- Weighted avg = (20 * -20 + 1 * 2.5) / 21 = -397.5 / 21 = -18.928...
+local gemini_opus_pace = calc_pace({ pro_with_both, free_with_opus }, 'Gemini')
+eq(gemini_opus_pace ~= nil, true, 'Gemini pace includes companion Claude/Opus windows')
+eq(math.abs(gemini_opus_pace - (-397.5 / 21)) < 0.001, true,
+  'Gemini pace weights each account once (20x Pro, 1x Free) across all displayed primary + companion windows')
+
+local opus_reset = day_start + 3600
+local opus_history = {
+  {t = day_start - 60, provider = 'gemini', account = 'kian', window = 'opus-5h', reset = opus_reset, used = 18},
+}
+local opus_win = {
+  label = 'opus-5h', raw_label = 'opus-5h', used_percent = 50,
+  reset_at_epoch = opus_reset, window_seconds = 18000,
+}
+eq(renderer._test.used_before_today(pro_with_both, opus_win, opus_history, noon), 18,
+  'companion row history matches using underlying account.label')
+
 if failures > 0 then
   print(failures .. ' failure(s)')
   os.exit(1)

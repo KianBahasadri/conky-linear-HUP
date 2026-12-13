@@ -78,8 +78,8 @@ end
 ui.icon = function(_, name, x, y)
   frame.icons[#frame.icons + 1] = {name = name, x = x, y = y}
 end
-ui.mark = function(_, key, x, y)
-  frame.marks[#frame.marks + 1] = {key = key, x = x, y = y}
+ui.mark = function(_, key, x, y, size, color)
+  frame.marks[#frame.marks + 1] = {key = key, x = x, y = y, size = size, color = color}
   return true
 end
 ui.line_between = function(_, x1, y1, x2, y2)
@@ -283,9 +283,13 @@ end
 
 local function assert_marks_and_rules(result, label)
   local marks, rules = {}, {}
+  local col_w = width >= 1200 and math.floor(width / 2) or width
+  local provider_width = col_w < 760 and 56 or 64
   for _, mark in ipairs(result.marks) do
     local column = column_origin(mark.x)
-    marks[column] = (marks[column] or 0) + 1
+    if mark.x < column + provider_width then
+      marks[column] = (marks[column] or 0) + 1
+    end
   end
   for _, line in ipairs(result.lines) do
     if math.abs(line.x2 - line.x1) > 100 then
@@ -307,11 +311,18 @@ local function fit_case(label, specs, check)
   assert_filled_columns(result)
   assert_column_name_alignment(result, label)
   assert_marks_and_rules(result, label)
-  local paces = 0
+  local paces, provider_marks = 0, 0
+  local col_w = width >= 1200 and math.floor(width / 2) or width
+  local provider_width = col_w < 760 and 56 or 64
+  for _, mark in ipairs(result.marks) do
+    if mark.x < column_origin(mark.x) + provider_width then
+      provider_marks = provider_marks + 1
+    end
+  end
   for _, text in ipairs(result.labels) do
     if text.value:find('%%') or text.value == '—' then paces = paces + 1 end
   end
-  assert(paces == #result.marks, label .. ': each provider group keeps one pace readout')
+  assert(paces == provider_marks, label .. ': each provider group keeps one pace readout')
   if check then check(result) end
   return result
 end
@@ -479,6 +490,117 @@ end
 assert_backblaze_state(25, '375 GB / 1.5 TB', ui.accent, 'Backblaze normal egress')
 assert_backblaze_state(85, '1.27 / 1.5 TB (85%)', ui.caution, 'Backblaze near-allowance egress')
 assert_backblaze_state(110, '1.65 / 1.5 TB (+150 GB)', ui.danger, 'Backblaze over-allowance egress')
+
+-- Gemini companion Claude/Opus rows: inline (<claude icon>) width alignment,
+-- omitted Other prefixes, per-row danger coloring, narrow pitch, and wide paging.
+local function setup_gemini_companion_fixture()
+  reset_fixture()
+  window_counts['cdx1'] = 2
+  window_counts['gem_pro'] = 5
+  window_counts['gem_free'] = 2
+  files['codex-usage-render.tsv'] = table.concat({
+    'meta\tok\t1',
+    'account\tcdx1\tpro\t0\t1\t\t0\tcdx1\t' .. tostring(now) .. '\t300\tfresh\t',
+    'bar\tcdx1\tpro\t0\t5h\t20\t80\t\t' .. tostring(now + 3600) .. '\t3600\t18000',
+    'bar\tcdx1\tpro\t0\tweekly\t30\t70\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+  }, '\n')
+  files['gemini-usage-render.tsv'] = table.concat({
+    'meta\tok\t1',
+    'account\tgem_pro\tpro\t1\t1\t\t0\tgem_pro\t' .. tostring(now) .. '\t300\tfresh\t',
+    'account\tgem_free\tfree\t0\t1\t\t0\tgem_free\t' .. tostring(now) .. '\t300\tfresh\t',
+    'bar\tgem_pro\tpro\t1\tgemini-5h\t25\t75\t\t' .. tostring(now + 3600) .. '\t3600\t18000',
+    'bar\tgem_pro\tpro\t1\tgemini-weekly\t40\t60\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+    'bar\tgem_pro\tpro\t1\targon\t15\t85\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+    'bar\tgem_pro\tpro\t1\topus-5h\t100\t0\t\t' .. tostring(now + 3600) .. '\t3600\t18000',
+    'bar\tgem_pro\tpro\t1\topus-weekly\t50\t50\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+    'bar\tgem_free\tfree\t0\tgemini-weekly\t10\t90\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+    'bar\tgem_free\tfree\t0\tother-weekly\t60\t40\t\t' .. tostring(now + 3600) .. '\t3600\t604800',
+  }, '\n')
+end
+
+setup_gemini_companion_fixture()
+width, height = 608, 532
+local narrow_companion = draw()
+assert(#narrow_companion.rows == 5, '1 Codex + 2 Gemini accounts with companions produce 5 rows')
+for _, rect in ipairs(narrow_companion.rows) do
+  assert(rect.h == 24, 'narrow single-column companion and primary rows use 24px pitch')
+end
+assert(narrow_companion.names['gem_pro'] == 2, 'Pro Gemini renders primary and companion rows')
+assert(narrow_companion.names['gem_free'] == 2, 'Free Gemini renders primary and companion rows')
+assert(#narrow_companion.bars['gem_pro'] == 5, 'Pro Gemini primary (3) + companion (2) keep all 5 bars')
+assert(#narrow_companion.bars['gem_free'] == 2, 'Free Gemini primary (1) + companion (1) keep both bars')
+
+-- All first bars in the single column must align on the same x-origin despite the inline icon suffix.
+local first_bar_x = narrow_companion.bars['cdx1'][1].x
+assert(narrow_companion.bars['gem_pro'][1].x == first_bar_x, 'Gemini Pro primary bar aligns with column origin')
+assert(narrow_companion.bars['gem_pro'][4].x == first_bar_x, 'Gemini Pro companion bar aligns with column origin')
+assert(narrow_companion.bars['gem_free'][1].x == first_bar_x, 'Gemini Free primary bar aligns with column origin')
+assert(narrow_companion.bars['gem_free'][2].x == first_bar_x, 'Gemini Free companion bar aligns with column origin')
+
+-- No leading Other prefix on companion rows, and danger color applies uniformly to companion name + parens + icon.
+local danger_open_parens, danger_close_parens, inline_claude_marks = 0, 0, 0
+local gem_pro_colors = {}
+for _, lbl in ipairs(narrow_companion.labels) do
+  assert(lbl.value ~= 'Other', 'companion rows must omit leading Other bar prefix')
+  if lbl.value == 'gem_pro' then gem_pro_colors[#gem_pro_colors + 1] = lbl.color end
+  if lbl.value == ' (' and lbl.color == ui.danger then danger_open_parens = danger_open_parens + 1 end
+  if lbl.value == ')' and lbl.color == ui.danger then danger_close_parens = danger_close_parens + 1 end
+end
+for _, mark in ipairs(narrow_companion.marks) do
+  if mark.x >= 56 then
+    inline_claude_marks = inline_claude_marks + 1
+    if mark.color == ui.danger then
+      assert(mark.size == 10, 'inline claude mark uses 10px icon size')
+    end
+  end
+end
+assert(inline_claude_marks == 2, 'both Gemini companion rows draw an inline claude mark')
+assert(#gem_pro_colors == 2 and gem_pro_colors[1] == ui.ink and gem_pro_colors[2] == ui.danger,
+  'only the exhausted companion row turns danger color while its primary row stays ink')
+assert(danger_open_parens == 1 and danger_close_parens == 1,
+  'companion parentheses inherit danger color when a companion bar is full')
+
+-- Wide 112px two-column layout balances and paginates cleanly with Gemini companion rows.
+setup_gemini_companion_fixture()
+width, height = 1248, 112
+local wide_companion = draw()
+assert(not wide_companion.footer, '5 rows (1 Codex + 4 Gemini) fit in two 112px columns without paging')
+assert_filled_columns(wide_companion)
+assert(#wide_companion.rows == 5, 'wide two-column layout renders all primary and companion rows')
+
+-- Overflowing wide layout with many Gemini primary + companion rows rotates all pages cleanly.
+reset_fixture()
+local gemini_overflow = {'meta\tok\t1'}
+for i = 1, 8 do
+  local lbl = 'gem' .. i
+  window_counts[lbl] = 4
+  gemini_overflow[#gemini_overflow + 1] = table.concat({
+    'account', lbl, 'pro', '0', '1', '', '0', lbl, tostring(now), '300', 'fresh', '',
+  }, '\t')
+  for _, w in ipairs({
+    {'gemini-5h', 18000}, {'gemini-weekly', 604800},
+    {'opus-5h', 18000}, {'opus-weekly', 604800},
+  }) do
+    gemini_overflow[#gemini_overflow + 1] = table.concat({
+      'bar', lbl, 'pro', '0', w[1], '35', '65', '', tostring(now + 3600), '3600', tostring(w[2]),
+    }, '\t')
+  end
+end
+files['gemini-usage-render.tsv'] = table.concat(gemini_overflow, '\n')
+width, height, now = 1248, 112, 120000
+local gem_seen_rows = 0
+for _ = 1, 2 do
+  local p = draw()
+  assert(#p.footers == 2, 'overflowing Gemini companion layout paginates both columns')
+  for _, bar_list in pairs(p.bars) do
+    for _, bar in ipairs(bar_list) do
+      assert(bar.y + bar.h <= height - 16, 'paged Gemini companion bars stay above footer')
+    end
+  end
+  gem_seen_rows = gem_seen_rows + #p.rows
+  now = now + 30
+end
+assert(gem_seen_rows == 16, 'wide paging across 2 pages visits all 8 primary + 8 companion Gemini rows')
 
 os.time = original_time
 print('rate-limit-panel responsive layout OK')

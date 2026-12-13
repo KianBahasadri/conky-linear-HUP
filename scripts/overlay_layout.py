@@ -24,6 +24,60 @@ def enabled(env, key):
     return env.get(key, "1").lower() not in {"0", "false", "no", "off", "disabled"}
 
 
+GEMINI_PRO_COMPANION_WINDOWS = frozenset({
+    "opus-5h", "claude-5h", "other-5h", "3p-5h",
+    "opus-weekly", "claude-weekly", "other-weekly", "3p-weekly",
+})
+GEMINI_FREE_COMPANION_WINDOWS = frozenset({
+    "opus-weekly", "claude-weekly", "other-weekly", "3p-weekly",
+    "opus", "claude", "other",
+})
+_DEFAULT_ACCOUNT_COLS = {"label": 1, "planType": 2, "accountId": 7}
+_DEFAULT_BAR_COLS = {"account": 1, "planType": 2, "window": 4, "accountId": 11}
+
+
+def _parse_tsv_columns(spec):
+    return {name: idx for idx, name in enumerate(spec.split(","), start=1) if name}
+
+
+def _tsv_field(fields, columns, name):
+    index = columns.get(name)
+    return fields[index] if index is not None and index < len(fields) else ""
+
+
+def _gemini_companion_count(lines):
+    account_cols, bar_cols = _DEFAULT_ACCOUNT_COLS, _DEFAULT_BAR_COLS
+    plans, companions = {}, set()
+    for line in lines:
+        fields = line.split("\t")
+        row_type = fields[0] if fields else ""
+        if row_type == "meta":
+            for i in range(1, len(fields), 2):
+                key = fields[i]
+                val = fields[i + 1] if i + 1 < len(fields) else ""
+                if key == "accountColumns" and val:
+                    account_cols = _parse_tsv_columns(val)
+                elif key == "barColumns" and val:
+                    bar_cols = _parse_tsv_columns(val)
+        elif row_type == "account":
+            label = _tsv_field(fields, account_cols, "label")
+            key = _tsv_field(fields, account_cols, "accountId") or label
+            if key:
+                plans[key] = _tsv_field(fields, account_cols, "planType").lower()
+        elif row_type == "bar":
+            label = _tsv_field(fields, bar_cols, "account")
+            key = _tsv_field(fields, bar_cols, "accountId") or label
+            if not key:
+                continue
+            plan = (plans.get(key) or _tsv_field(fields, bar_cols, "planType")).lower()
+            window = _tsv_field(fields, bar_cols, "window").lower()
+            allowed = (GEMINI_FREE_COMPANION_WINDOWS if plan == "free"
+                       else GEMINI_PRO_COMPANION_WINDOWS)
+            if window in allowed:
+                companions.add(key)
+    return len(companions)
+
+
 def cache_counts(cache_dir):
     cards = cache_object("linear-cards.json", cache_dir).get("cards", [])
     cards = [c for c in cards if isinstance(c, dict) and c.get("title")]
@@ -34,12 +88,14 @@ def cache_counts(cache_dir):
     gemini_pro = 0
     for provider in ("codex", "cursor", "gemini", "opencode", "backblaze"):
         try:
-            for line in (cache_dir / f"{provider}-usage-render.tsv").read_text().splitlines():
-                if not line.startswith("account\t"):
-                    continue
-                accounts += 1
+            lines = (cache_dir / f"{provider}-usage-render.tsv").read_text().splitlines()
         except OSError:
-            pass
+            continue
+        for line in lines:
+            if line.startswith("account\t"):
+                accounts += 1
+        if provider == "gemini":
+            accounts += _gemini_companion_count(lines)
     sessions = cache_object("sessions.json", cache_dir)
     return {"cards": len(cards), "accounts": accounts, "gemini_pro": gemini_pro,
             "sessions": len(sessions.get("devices") or []) + len(sessions.get("sessions") or []),

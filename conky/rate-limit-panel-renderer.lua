@@ -38,8 +38,9 @@ return function(shared, repo_root)
   local function normalized_window_label(window)
     local label = string.lower(window.label or '')
     if label == 'auto' or label == 'api' or label == 'included' or label == 'incl' or label == 'reserve' or label == 'argon'
+       or label == 'opus' or label == 'claude'
        or label:find('^gemini%-') or label:find('^other%-') or label:find('^3p%-')
-       or label:find('^argon%-') then
+       or label:find('^argon%-') or label:find('^opus%-') or label:find('^claude%-') then
       return label
     end
 
@@ -65,7 +66,7 @@ return function(shared, repo_root)
     -- Nullable durations in the consumer contract do not imply a 5h window.
     if window.source_name and window.source_name ~= '' then return 0 end
     local norm = normalized_window_label(window)
-    if norm == 'weekly' or norm == 'reserve' or norm == 'argon' or norm == 'argon-weekly' then
+    if norm == 'weekly' or norm == 'reserve' or norm == 'argon' or norm:find('weekly', 1, true) then
       return weekly_window_seconds
     end
     if norm == 'monthly' then
@@ -783,6 +784,44 @@ return function(shared, repo_root)
     return result
   end
 
+  local function first_matching_window(windows, targets)
+    for _, target in ipairs(targets) do
+      for _, window in ipairs(windows) do
+        if normalized_window_label(window) == target then
+          return window
+        end
+      end
+    end
+    return nil
+  end
+
+  local function get_gemini_opus_windows(account)
+    if provider_name(account) ~= 'gemini' then
+      return {}
+    end
+    local windows = account.windows or {}
+    local result = {}
+    if is_free_account(account) then
+      local weekly = first_matching_window(windows, {
+        'opus-weekly', 'claude-weekly', 'other-weekly', '3p-weekly',
+        'opus', 'claude', 'other',
+      })
+      if weekly then
+        result[1] = weekly
+      end
+      return result
+    end
+    local five = first_matching_window(windows, {
+      'opus-5h', 'claude-5h', 'other-5h', '3p-5h',
+    })
+    local weekly = first_matching_window(windows, {
+      'opus-weekly', 'claude-weekly', 'other-weekly', '3p-weekly',
+    })
+    if five then result[#result + 1] = five end
+    if weekly then result[#result + 1] = weekly end
+    return result
+  end
+
   local function calculate_provider_average_pace(accounts, provider)
     local provider_lower = string.lower(provider or '')
     local delta_total = 0
@@ -793,11 +832,17 @@ return function(shared, repo_root)
         if provider_lower == 'gemini' then
           local acct_delta_total = 0
           local acct_delta_count = 0
-          for _, window in ipairs(get_row_windows(account)) do
-            local pace = calculate_window_pace(window, window_duration(window))
-            if pace then
-              acct_delta_total = acct_delta_total + pace.delta
-              acct_delta_count = acct_delta_count + 1
+          local seen = {}
+          for _, window_list in ipairs({get_row_windows(account), get_gemini_opus_windows(account)}) do
+            for _, window in ipairs(window_list) do
+              if not seen[window] then
+                seen[window] = true
+                local pace = calculate_window_pace(window, window_duration(window))
+                if pace then
+                  acct_delta_total = acct_delta_total + pace.delta
+                  acct_delta_count = acct_delta_count + 1
+                end
+              end
             end
           end
           if acct_delta_count > 0 then
@@ -873,9 +918,10 @@ return function(shared, repo_root)
     ['5h'] = '', weekly = '', monthly = '', month = '',
     reserve = 'Reserve', argon = 'Argon', ['argon-weekly'] = 'Argon', ['argon-5h'] = 'Argon',
     auto = 'Auto', api = 'API', included = 'Incl', incl = 'Incl',
-    gemini = '', other = 'Other',
+    gemini = '', other = 'Other', opus = '', claude = '',
     ['gemini-5h'] = '', ['gemini-weekly'] = '', ['other-5h'] = 'Other',
     ['other-weekly'] = 'Other', ['3p-weekly'] = 'Other', ['3p-5h'] = 'Other',
+    ['opus-5h'] = '', ['opus-weekly'] = '', ['claude-5h'] = '', ['claude-weekly'] = '',
   }
 
   local function row_height(width) return width < 880 and 24 or 16 end
@@ -994,7 +1040,7 @@ return function(shared, repo_root)
   -- One quota window: label and countdown on the sides of a flat observed bar
   -- with a derived-color tick at the expected on-pace position.
   -- Fill already consumed at local 05:00 is muted; fill since then keeps the bar color.
-  local function draw_window(cr, account, window, x, y, width, show_pace, tall, by, pitch, history)
+  local function draw_window(cr, account, window, x, y, width, show_pace, tall, by, pitch, history, omit_prefix)
     local compact = by ~= nil
     local size = compact and 9 or 11
     local refresh = window_needs_refresh(account, window)
@@ -1003,8 +1049,8 @@ return function(shared, repo_root)
     local is_backblaze = provider_name(account) == 'backblaze'
     local is_caution = is_backblaze and not refresh and raw_used >= 80 and raw_used < 100
     local norm_label = normalized_window_label(window)
-    local name = window.display_label
-    if not name or name == '' then
+    local name = omit_prefix and '' or window.display_label
+    if not omit_prefix and (not name or name == '') then
       name = window_labels[norm_label]
       if name == nil then
         name = window_labels[window.label]
@@ -1069,6 +1115,17 @@ return function(shared, repo_root)
         windows = windows,
         pitch = account_pitch(pitch_width, account, windows),
       }
+      if provider_name(account) == 'gemini' then
+        local opus_windows = get_gemini_opus_windows(account)
+        if #opus_windows > 0 then
+          entries[#entries + 1] = {
+            account = account,
+            windows = opus_windows,
+            pitch = account_pitch(pitch_width, account, opus_windows),
+            companion_mark = 'claude',
+          }
+        end
+      end
     end
     return entries
   end
@@ -1222,6 +1279,7 @@ return function(shared, repo_root)
             account = entry.account,
             windows = entry.windows,
             pitch = entry.pitch,
+            companion_mark = entry.companion_mark,
           }
         end
       end
@@ -1279,6 +1337,8 @@ return function(shared, repo_root)
       -- name-plus-apostrophe spans, so a gap every row would share is closed
       -- and a shorter name or fewer apostrophes keeps only its own difference.
       local name_gap = 4
+      local claude_mark_size = 10
+      local claude_mark_pad = 1
       local function reset_marks(account)
         local count = account.resets_available
         if count and count > 0 then return string.rep("'", count) end
@@ -1286,6 +1346,10 @@ return function(shared, repo_root)
       end
       local function span_width(value, bold)
         return ui.width(cr, value, 13.5, false, bold)
+      end
+      local function companion_suffix_width(entry)
+        if not entry.companion_mark then return 0 end
+        return span_width(' (', nil) + claude_mark_pad + claude_mark_size + claude_mark_pad + span_width(')', nil)
       end
       local function column_name_limit(column)
         -- Fit the rows in this column. A longer name in the other column
@@ -1296,6 +1360,7 @@ return function(shared, repo_root)
           local marks = reset_marks(account)
           local text = span_width(account.label, nil)
           if marks ~= '' then text = text + span_width(marks, nil) end
+          text = text + companion_suffix_width(entry)
           limit = math.max(limit, text)
         end
         return limit
@@ -1329,14 +1394,26 @@ return function(shared, repo_root)
           local name_x = col_x + provider_width
           local marks_text = reset_marks(account)
           local marks_width = marks_text ~= '' and span_width(marks_text, nil) or 0
+          local suffix_width = companion_suffix_width(entry)
           local name_advance = ui.text(cr, account.label, name_x, name_baseline,
-            {size = 13.5, color = name_color, width = math.max(0, name_limit - marks_width)})
+            {size = 13.5, color = name_color, width = math.max(0, name_limit - marks_width - suffix_width)})
+          local cursor_x = name_x + name_advance
           if marks_text ~= '' then
-            ui.text(cr, marks_text, name_x + name_advance, name_baseline,
+            cursor_x = cursor_x + ui.text(cr, marks_text, cursor_x, name_baseline,
+              {size = 13.5, color = name_color})
+          end
+          if entry.companion_mark then
+            cursor_x = cursor_x + ui.text(cr, ' (', cursor_x, name_baseline,
+              {size = 13.5, color = name_color})
+            ui.mark(cr, entry.companion_mark, cursor_x + claude_mark_pad + claude_mark_size / 2,
+              name_baseline - 4, claude_mark_size, name_color)
+            cursor_x = cursor_x + claude_mark_pad + claude_mark_size + claude_mark_pad
+            ui.text(cr, ')', cursor_x, name_baseline,
               {size = 13.5, color = name_color})
           end
           local x = col_x + provider_width + name_width
           local bar_area = col_width - (provider_width + name_width)
+          local omit_prefix = entry.companion_mark ~= nil
           if #wins == 0 then
             ui.text(cr, 'Retrying: ' .. (account.error ~= '' and account.error or 'No usable windows'),
               x, name_baseline, {size = 12, color = ui.danger, width = bar_area - 8})
@@ -1346,7 +1423,7 @@ return function(shared, repo_root)
             if stacked then
               for i, window in ipairs(wins) do
                 draw_window(cr, account, window, x, y + 2 + (i - 1) * 16,
-                  bar_area - 16, show_pace, false, nil, 16, history)
+                  bar_area - 16, show_pace, false, nil, 16, history, omit_prefix)
               end
             elseif columns and pitch > 18 then
               local ww = bar_area / #columns
@@ -1358,7 +1435,7 @@ return function(shared, repo_root)
                 for row, window in ipairs(group) do
                   local by = y + gap * row + bar_h * (row - 1)
                   draw_window(cr, account, window, x + (col - 1) * ww,
-                    y, ww - 16, show_pace, pitch > 24, by, pitch, history)
+                    y, ww - 16, show_pace, pitch > 24, by, pitch, history, omit_prefix)
                 end
               end
             else
@@ -1366,7 +1443,7 @@ return function(shared, repo_root)
               local ww = bar_area / window_columns
               for i, window in ipairs(wins) do
                 draw_window(cr, account, window, x + (i - 1) * ww,
-                  y, ww - 16, show_pace, pitch > 24, nil, pitch, history)
+                  y, ww - 16, show_pace, pitch > 24, nil, pitch, history, omit_prefix)
               end
             end
           end
@@ -1459,5 +1536,8 @@ return function(shared, repo_root)
              read_usage_history = read_usage_history,
              calculate_provider_average_pace = calculate_provider_average_pace,
              account_shows_pace = account_shows_pace,
-             get_row_windows = get_row_windows}}
+             get_row_windows = get_row_windows,
+             get_gemini_opus_windows = get_gemini_opus_windows,
+             build_entries = build_entries,
+             normalized_window_label = normalized_window_label}}
 end

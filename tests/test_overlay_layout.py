@@ -141,6 +141,35 @@ def test_cache_counts_follow_linear_urgency_filter_and_keep_empty_account_rows(t
     assert counts["sessions"] == 0
 
 
+def test_cache_counts_includes_gemini_companion_opus_rows_without_altering_wide_band(tmp_path):
+    (tmp_path / "gemini-usage-render.tsv").write_text(
+        "\n".join([
+            "meta\tok\t1\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache\tbarColumns\taccount,planType,isSelected,window,usedPercent,remainingPercent,resetsAt,resetAtEpoch,resetAfterSeconds,windowSeconds",
+            "account\tkian\tpro\t1\t1\t\t0",
+            "account\tbaba\tfree\t0\t1\t\t0",
+            "account\tsolo\tfree\t0\t1\t\t0",
+            "bar\tkian\tpro\t1\tgemini-5h\t10\t90\t\t0\t0\t18000",
+            "bar\tkian\tpro\t1\topus-5h\t20\t80\t\t0\t0\t18000",
+            "bar\tkian\tpro\t1\tother-weekly\t30\t70\t\t0\t0\t604800",
+            "bar\tbaba\tfree\t0\tgemini-weekly\t40\t60\t\t0\t0\t604800",
+            "bar\tbaba\tfree\t0\tother-weekly\t50\t50\t\t0\t0\t604800",
+            "bar\tsolo\tfree\t0\tgemini-weekly\t10\t90\t\t0\t0\t604800",
+            "bar\tsolo\tfree\t0\tother-5h\t5\t95\t\t0\t0\t18000",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    counts = overlay_layout.cache_counts(tmp_path)
+    # 3 primary Gemini rows + 2 companion rows (kian Pro + baba Free; solo Free has no weekly Claude/Opus bar).
+    assert counts["accounts"] == 5
+
+    narrow = overlay_layout.plan(1280, 1024, 40, counts, {"GITHUB_OVERLAY_ENABLED": "0", "MINECRAFT_OVERLAY_ENABLED": "0"})
+    narrow_no_companion = overlay_layout.plan(1280, 1024, 40, {"accounts": 3}, {"GITHUB_OVERLAY_ENABLED": "0", "MINECRAFT_OVERLAY_ENABLED": "0"})
+    assert narrow["rate-limit-panel"][3] > narrow_no_companion["rate-limit-panel"][3]
+
+    wide = overlay_layout.plan(1920, 1080, 40, counts, {"MINECRAFT_OVERLAY_ENABLED": "0"})
+    assert wide["rate-limit-panel"][3] == 112
+
+
 @pytest.mark.parametrize("size", [(1280, 720), (1366, 768), (1920, 1200), (2560, 1440)])
 @pytest.mark.parametrize("minecraft", [False, True])
 @pytest.mark.parametrize("git_top", ["", "48"])
