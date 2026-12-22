@@ -1614,97 +1614,253 @@ def weighted_openrouter_burn(samples, period):
     return weighted_sum / weight_sum, span
 
 
+def fetch_openrouter_monthly_limit(api_key, timeout):
+    """Return the account's monthly USD spend limit from /api/v1/key, if set."""
+    payload = request_json(
+        "https://openrouter.ai/api/v1/key",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    data = payload.get("data") or {}
+    if not isinstance(data, dict):
+        return None
+    budgets = data.get("budgets")
+    if isinstance(budgets, list):
+        for budget in budgets:
+            if (
+                isinstance(budget, dict)
+                and budget.get("scope") == "workspace_default_member"
+                and budget.get("reset_interval") == "monthly"
+                and budget.get("limit_usd") is not None
+            ):
+                limit = as_decimal(budget.get("limit_usd"), "OpenRouter monthly limit")
+                if limit > 0:
+                    return limit
+    effective = data.get("effective_budget")
+    if (
+        isinstance(effective, dict)
+        and effective.get("scope") != "key_limit"
+        and effective.get("reset_interval") == "monthly"
+        and effective.get("limit_usd") is not None
+    ):
+        limit = as_decimal(effective.get("limit_usd"), "OpenRouter monthly limit")
+        if limit > 0:
+            return limit
+    return None
+
+
+def fetch_openrouter_monthly_usage(api_key, period, timeout):
+    """Return (month_to_date_usd, daily_usd_by_date) from OpenRouter analytics."""
+    start = datetime.combine(period["periodStart"], time.min, tzinfo=timezone.utc)
+    end = period["localNow"].astimezone(timezone.utc)
+    query = {
+        "metrics": ["total_usage"],
+        "granularity": "day",
+        "time_range": {"start": utc_iso(start), "end": utc_iso(end)},
+    }
+    payload = request_json(
+        "https://openrouter.ai/api/v1/analytics/query",
+        headers={"Authorization": f"Bearer {api_key}"},
+        payload=query,
+        timeout=timeout,
+    )
+    data = payload.get("data") or {}
+    rows = data.get("data") if isinstance(data, dict) else data
+    metadata = data.get("metadata") if isinstance(data, dict) else {}
+    if metadata and metadata.get("truncated"):
+        raise ProviderError("OpenRouter analytics response was truncated")
+    if not isinstance(rows, list):
+        raise ProviderError("OpenRouter analytics response omitted daily rows")
+    daily = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_date = str(
+            row.get("date__day") or row.get("created_at__day") or row.get("date") or ""
+        ).strip()
+        if len(raw_date) < 10:
+            continue
+        try:
+            row_date = date.fromisoformat(raw_date[:10])
+        except ValueError:
+            continue
+        if not (period["periodStart"] <= row_date <= period["today"]):
+            continue
+        amount = as_decimal(row.get("total_usage") or 0, "OpenRouter daily usage")
+        if amount < 0:
+            continue
+        daily[row_date] = daily.get(row_date, Decimal(0)) + amount
+    total = sum(daily.values(), Decimal(0))
+    return total, daily
+
+
+def month_usage_from_local_history(samples, period):
+    """Estimate MTD spend from cached cumulative totalUsageUsd samples."""
+    period_start = period["periodStart"]
+    today = period["today"]
+    prior_month = []
+    this_month = []
+    for sample in samples:
+        raw_date = str(sample.get("date") or "")
+        raw_usage = sample.get("totalUsageUsd")
+        if not raw_date or raw_usage is None:
+            continue
+        try:
+            sample_date = date.fromisoformat(raw_date)
+            usage = as_decimal(raw_usage, "OpenRouter cached total usage")
+        except (ValueError, ProviderError):
+            continue
+        if sample_date < period_start:
+            prior_month.append((sample_date, usage))
+        elif sample_date < today:
+            this_month.append((sample_date, usage))
+    if prior_month:
+        _, baseline = max(prior_month, key=lambda item: item[0])
+    elif this_month:
+        _, baseline = min(this_month, key=lambda item: item[0])
+    else:
+        return None
+    today_samples = [
+        sample.get("totalUsageUsd")
+        for sample in samples
+        if str(sample.get("date") or "") == today.isoformat()
+        and sample.get("totalUsageUsd") is not None
+    ]
+    if not today_samples:
+        return None
+    try:
+        current_total = as_decimal(today_samples[-1], "OpenRouter current total usage")
+    except ProviderError:
+        return None
+    return max(Decimal(0), current_total - baseline)
+
+
 def openrouter_provider(period, timeout, observed_at):
-    log_event("OpenRouter: fetching credits and trailing usage...")
+    log_event("OpenRouter: fetching credits, monthly limit, and month-to-date usage...")
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if not api_key:
         raise ValueError("OPENROUTER_API_KEY is required")
     credits = fetch_openrouter_credits(api_key, timeout)
-    balance_source = "openrouter-credits"
+    balance = credits["balance"]
+    samples = update_openrouter_history(period["today"], observed_at, credits)
 
-    samples = update_openrouter_history(
-        period["today"], observed_at, credits
-    )
-    history_days = 0
-    daily_burn = None
-    weighted_local = None
+    monthly_limit = None
+    limit_source = None
     try:
-        weighted_local = weighted_openrouter_burn(samples, period)
-    except Exception:
-        weighted_local = None
-    if weighted_local is not None:
-        daily_burn, history_days = weighted_local
-        burn_source = "weighted-local-history"
-    else:
-        burn_source = "local-observation-history"
-    try:
-        daily_burn = fetch_openrouter_daily_burn(
-            api_key, period["localNow"], timeout
+        monthly_limit = fetch_openrouter_monthly_limit(api_key, timeout)
+        if monthly_limit is not None:
+            limit_source = "openrouter-monthly-limit"
+    except ProviderError as error:
+        log_event(
+            f"OpenRouter monthly limit unavailable: {clean_error(error)}; "
+            "falling back to credit pool"
         )
-        history_days = 30
-        burn_source = "openrouter-analytics-30d"
+
+    spent = None
+    daily_usd = None
+    spend_source = "openrouter-credits"
+    try:
+        spent, daily_usd = fetch_openrouter_monthly_usage(api_key, period, timeout)
+        spend_source = "openrouter-analytics-mtd"
     except ProviderError as error:
         if is_rate_limited(error):
-            log_event(f"RATE LIMIT / THROTTLED: OpenRouter analytics throttled: {clean_error(error)}; using local history")
+            log_event(
+                f"RATE LIMIT / THROTTLED: OpenRouter analytics throttled: "
+                f"{clean_error(error)}; using local history"
+            )
         else:
-            log_event(f"OpenRouter analytics unavailable: {clean_error(error)}; using local history")
-        if daily_burn is None and weighted_local is not None:
-            daily_burn, history_days = weighted_local
-            burn_source = "weighted-local-history"
-        elif daily_burn is None:
-            fallback = burn_from_local_history(samples)
-            if fallback[0] is not None:
-                daily_burn, history_days = fallback
-                burn_source = "local-observation-history"
+            log_event(
+                f"OpenRouter analytics unavailable: {clean_error(error)}; "
+                "using local history"
+            )
+        spent = month_usage_from_local_history(samples, period)
+        if spent is not None:
+            spend_source = "local-observation-history"
 
-    balance = credits["balance"]
-    forecast_available = daily_burn is not None
-    future_draw = (
-        daily_burn * Decimal(period["daysRemaining"])
-        if forecast_available
-        else None
+    if monthly_limit is not None and monthly_limit > 0:
+        cap = monthly_limit
+        cap_source = limit_source or "openrouter-monthly-limit"
+    else:
+        cap = balance + (spent if spent is not None else Decimal(0))
+        cap_source = "openrouter-credit-pool"
+
+    if cap <= 0:
+        raise ProviderError("OpenRouter has no monthly limit or credits to plot")
+
+    if spent is None:
+        provider = {
+            "id": "openrouter",
+            "code": "OR",
+            "name": "OpenRouter",
+            "color": OPENROUTER_COLOR,
+            "kind": "prepaid",
+            "ok": True,
+            "stale": False,
+            "currentUsd": 0.0,
+            "capUsd": rounded(cap, 2),
+            "balanceUsd": rounded(balance, 2),
+            "dailyBurnUsd": None,
+            "forecastUsd": 0.0,
+            "projectedBalanceUsd": rounded(balance, 2),
+            "currentPressure": 0.0,
+            "forecastPressure": 0.0,
+            "forecastAvailable": False,
+            "source": "openrouter-credits",
+            "forecastSource": "local-observation-history",
+            "capSource": cap_source,
+            "detail": f"${float(balance):.2f} left · collecting monthly history",
+        }
+        log_event(
+            f"OpenRouter: fresh fetch succeeded (collecting history): "
+            f"balance ${provider['balanceUsd']}, cap ${provider['capUsd']}"
+        )
+        return provider
+
+    history = None
+    if daily_usd is not None:
+        history = []
+        running = Decimal(0)
+        for day_number in range(1, period["day"]):
+            sample_date = period["periodStart"] + timedelta(days=day_number - 1)
+            running += daily_usd.get(sample_date, Decimal(0))
+            history.append({"day": day_number, "pressure": rounded(running / cap)})
+
+    provider = metered_provider(
+        "openrouter",
+        "OR",
+        "OpenRouter",
+        OPENROUTER_COLOR,
+        cap,
+        spent,
+        period,
+        spend_source,
+        history=history,
     )
-    if not forecast_available:
-        forecast_pressure = Decimal(0)
-        projected_balance = balance
-        detail = f"${float(balance):.2f} left · collecting burn history"
-    elif balance > 0:
-        forecast_pressure = future_draw / balance
-        projected_balance = max(Decimal(0), balance - future_draw)
+    future_draw = max(Decimal(0), Decimal(str(provider["forecastUsd"])) - spent)
+    if cap_source == "openrouter-monthly-limit":
         detail = (
-            f"${float(balance):.2f} left · ${float(daily_burn):.2f}/day · "
-            f"${float(projected_balance):.2f} at EOM"
+            f"${float(spent):.2f} / ${float(cap):.2f} mo · "
+            f"${provider['forecastUsd']:.2f} EOM · ${float(balance):.2f} left"
         )
     else:
-        forecast_pressure = Decimal("1.12") if future_draw > 0 else Decimal(0)
-        projected_balance = Decimal(0)
-        detail = "$0.00 left"
-
-    provider = {
-        "id": "openrouter",
-        "code": "OR",
-        "name": "OpenRouter",
-        "color": OPENROUTER_COLOR,
+        detail = (
+            f"${float(spent):.2f} used · ${float(cap):.2f} credits · "
+            f"${provider['forecastUsd']:.2f} EOM · ${float(balance):.2f} left"
+        )
+    provider.update({
         "kind": "prepaid",
-        "ok": True,
-        "stale": False,
-        "currentUsd": 0.0,
-        "capUsd": rounded(balance, 2),
+        "capSource": cap_source,
         "balanceUsd": rounded(balance, 2),
-        "dailyBurnUsd": rounded(daily_burn, 4),
-        "historyDays": history_days,
-        "forecastUsd": rounded(future_draw, 2),
-        "projectedBalanceUsd": rounded(projected_balance, 2),
-        "currentPressure": 0.0,
-        "forecastPressure": rounded(forecast_pressure),
-        "forecastAvailable": forecast_available,
-        "source": balance_source,
-        "forecastSource": burn_source,
+        "dailyBurnUsd": rounded(spent / Decimal(period["day"]), 4),
+        "projectedBalanceUsd": rounded(max(Decimal(0), balance - future_draw), 2),
         "detail": detail,
-    }
+    })
+    if history is not None:
+        provider["history"] = history
     log_event(
-        f"OpenRouter: fresh fetch succeeded: balance ${provider['balanceUsd']}, "
-        f"daily burn ${provider['dailyBurnUsd'] or 0:.4f}/day, projected ${provider['projectedBalanceUsd']} at EOM"
+        f"OpenRouter: fresh fetch succeeded: spent ${provider['currentUsd']} / "
+        f"${provider['capUsd']} ({provider['currentPressure']:.1%}, {cap_source}), "
+        f"forecast ${provider['forecastUsd']} EOM, balance ${provider['balanceUsd']}"
     )
     return provider
 

@@ -378,30 +378,84 @@ def test_aws_provider_uses_live_budget_as_ceiling(monkeypatch, tmp_path):
     assert provider["forecastSource"] == "linear-month-pace"
 
 
-def test_live_openrouter_uses_balance_as_ceiling_and_common_eom(monkeypatch, tmp_path):
+def test_live_openrouter_uses_monthly_limit_and_mtd_usage(monkeypatch, tmp_path):
     isolate_cache(monkeypatch, tmp_path)
     monkeypatch.setenv("OPENROUTER_API_KEY", "management-key")
     monkeypatch.setattr(
         billing,
         "fetch_openrouter_credits",
         lambda *_args: {
-            "balance": Decimal("12.44"),
-            "totalUsage": Decimal("25.75"),
-            "totalCredits": Decimal("38.19"),
+            "balance": Decimal("9.55"),
+            "totalUsage": Decimal("10.45"),
+            "totalCredits": Decimal("20.00"),
         },
     )
     monkeypatch.setattr(
-        billing, "fetch_openrouter_daily_burn", lambda *_args: Decimal("0.43")
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: Decimal("10")
+    )
+    monkeypatch.setattr(
+        billing,
+        "fetch_openrouter_monthly_usage",
+        lambda *_args: (
+            Decimal("1.27"),
+            {
+                date(2026, 12, 11): Decimal("0.33"),
+                date(2026, 12, 14): Decimal("0.33"),
+                date(2026, 12, 15): Decimal("0.29"),
+                date(2026, 12, 19): Decimal("0.05"),
+                date(2026, 12, 22): Decimal("0.27"),
+            },
+        ),
     )
 
-    period = billing.month_period(date(2026, 8, 19))
-    provider = billing.openrouter_provider(period, 5, "2026-08-19T12:00:00Z")
+    period = billing.month_period(date(2026, 12, 22))
+    provider = billing.openrouter_provider(period, 5, "2026-12-22T12:00:00Z")
 
-    assert provider["currentPressure"] == 0
-    assert provider["forecastUsd"] == 5.16
-    assert provider["forecastPressure"] == 0.4148
-    assert provider["projectedBalanceUsd"] == 7.28
-    assert provider["forecastSource"] == "openrouter-analytics-30d"
+    assert provider["kind"] == "prepaid"
+    assert provider["currentUsd"] == 1.27
+    assert provider["capUsd"] == 10.0
+    assert provider["capSource"] == "openrouter-monthly-limit"
+    assert provider["currentPressure"] == 0.127
+    assert provider["forecastAvailable"] is True
+    assert provider["forecastPressure"] >= provider["currentPressure"]
+    assert provider["source"] == "openrouter-analytics-mtd"
+    assert provider["balanceUsd"] == 9.55
+    assert provider["history"][9] == {"day": 10, "pressure": 0.0}
+    assert provider["history"][10] == {"day": 11, "pressure": 0.033}
+    assert provider["history"][14] == {"day": 15, "pressure": 0.095}
+    assert provider["history"][-1] == {"day": 21, "pressure": 0.1}
+    assert "$1.27 / $10.00 mo" in provider["detail"]
+
+
+def test_openrouter_falls_back_to_credit_pool_when_no_monthly_limit(monkeypatch, tmp_path):
+    isolate_cache(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "management-key")
+    monkeypatch.setattr(
+        billing,
+        "fetch_openrouter_credits",
+        lambda *_args: {
+            "balance": Decimal("9.55"),
+            "totalUsage": Decimal("10.45"),
+            "totalCredits": Decimal("20.00"),
+        },
+    )
+    monkeypatch.setattr(
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        billing,
+        "fetch_openrouter_monthly_usage",
+        lambda *_args: (Decimal("1.27"), {date(2026, 12, 22): Decimal("1.27")}),
+    )
+
+    period = billing.month_period(date(2026, 12, 22))
+    provider = billing.openrouter_provider(period, 5, "2026-12-22T12:00:00Z")
+
+    assert provider["capUsd"] == 10.82
+    assert provider["capSource"] == "openrouter-credit-pool"
+    assert provider["currentUsd"] == 1.27
+    assert provider["currentPressure"] == round(1.27 / 10.82, 4)
+    assert "$1.27 used · $10.82 credits" in provider["detail"]
 
 
 def test_openrouter_local_history_fallback_uses_usage_delta(monkeypatch, tmp_path):
@@ -412,11 +466,17 @@ def test_openrouter_local_history_fallback_uses_usage_delta(monkeypatch, tmp_pat
                 "version": 1,
                 "openrouter": [
                     {
-                        "date": "2026-08-09",
-                        "observedAt": "2026-08-09T12:00:00Z",
+                        "date": "2026-07-31",
+                        "observedAt": "2026-07-31T23:00:00Z",
                         "totalUsageUsd": 21.0,
                         "balanceUsd": 16.0,
-                    }
+                    },
+                    {
+                        "date": "2026-08-09",
+                        "observedAt": "2026-08-09T12:00:00Z",
+                        "totalUsageUsd": 23.0,
+                        "balanceUsd": 14.0,
+                    },
                 ],
             }
         ),
@@ -433,19 +493,22 @@ def test_openrouter_local_history_fallback_uses_usage_delta(monkeypatch, tmp_pat
         },
     )
     monkeypatch.setattr(
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: Decimal("10")
+    )
+    monkeypatch.setattr(
         billing,
-        "fetch_openrouter_daily_burn",
+        "fetch_openrouter_monthly_usage",
         lambda *_args: (_ for _ in ()).throw(billing.ProviderError("unavailable")),
     )
 
     period = billing.month_period(date(2026, 8, 19))
     provider = billing.openrouter_provider(period, 5, "2026-08-19T12:00:00Z")
 
-    assert provider["dailyBurnUsd"] == 0.4
-    assert provider["historyDays"] == 10
-    assert provider["forecastUsd"] == 4.8
-    assert provider["forecastPressure"] == 0.4
-    assert provider["forecastSource"] in {"local-observation-history", "weighted-local-history"}
+    assert provider["currentUsd"] == 4.0
+    assert provider["capUsd"] == 10.0
+    assert provider["currentPressure"] == 0.4
+    assert provider["source"] == "local-observation-history"
+    assert provider["forecastAvailable"] is True
 
 
 def test_openrouter_without_enough_history_keeps_bead_but_no_forecast(
@@ -463,8 +526,11 @@ def test_openrouter_without_enough_history_keeps_bead_but_no_forecast(
         },
     )
     monkeypatch.setattr(
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: None
+    )
+    monkeypatch.setattr(
         billing,
-        "fetch_openrouter_daily_burn",
+        "fetch_openrouter_monthly_usage",
         lambda *_args: (_ for _ in ()).throw(billing.ProviderError("unavailable")),
     )
 
@@ -473,7 +539,86 @@ def test_openrouter_without_enough_history_keeps_bead_but_no_forecast(
 
     assert provider["forecastAvailable"] is False
     assert provider["forecastPressure"] == 0
-    assert "collecting burn history" in provider["detail"]
+    assert provider["currentPressure"] == 0
+    assert "collecting monthly history" in provider["detail"]
+
+
+def test_openrouter_monthly_limit_prefers_workspace_default_member_over_key_limit(monkeypatch):
+    monkeypatch.setattr(
+        billing,
+        "request_json",
+        lambda *_args, **_kwargs: {
+            "data": {
+                "limit": 5,
+                "limit_reset": "monthly",
+                "budgets": [
+                    {
+                        "scope": "key_limit",
+                        "limit_usd": 5,
+                        "reset_interval": "monthly",
+                    },
+                    {
+                        "scope": "workspace_default_member",
+                        "limit_usd": 10,
+                        "reset_interval": "monthly",
+                    },
+                ],
+                "effective_budget": {
+                    "scope": "key_limit",
+                    "limit_usd": 5,
+                    "reset_interval": "monthly",
+                },
+            }
+        },
+    )
+    assert billing.fetch_openrouter_monthly_limit("secret", 5) == Decimal("10")
+
+    monkeypatch.setattr(
+        billing,
+        "request_json",
+        lambda *_args, **_kwargs: {
+            "data": {
+                "limit": 5,
+                "limit_reset": "monthly",
+                "budgets": [],
+                "effective_budget": {
+                    "scope": "key_limit",
+                    "limit_usd": 5,
+                    "reset_interval": "monthly",
+                },
+            }
+        },
+    )
+    assert billing.fetch_openrouter_monthly_limit("secret", 5) is None
+
+
+def test_openrouter_monthly_usage_parses_date_day_and_filters_month(monkeypatch):
+    captured = {}
+
+    def fake_request(url, **kwargs):
+        captured.update(kwargs["payload"])
+        return {
+            "data": {
+                "data": [
+                    {"date__day": "2026-11-30", "total_usage": 9},
+                    {"date__day": "2026-12-11", "total_usage": "0.33"},
+                    {"created_at__day": "2026-12-22", "total_usage": 0.94},
+                ],
+                "metadata": {"truncated": False},
+            }
+        }
+
+    monkeypatch.setattr(billing, "request_json", fake_request)
+    period = billing.month_period(date(2026, 12, 22))
+    total, daily = billing.fetch_openrouter_monthly_usage("secret", period, 5)
+
+    assert total == Decimal("1.27")
+    assert daily == {
+        date(2026, 12, 11): Decimal("0.33"),
+        date(2026, 12, 22): Decimal("0.94"),
+    }
+    assert captured["granularity"] == "day"
+    assert captured["time_range"]["start"] == "2026-12-01T00:00:00Z"
 
 
 def test_openrouter_analytics_averages_the_full_trailing_window(monkeypatch):
@@ -1009,7 +1154,12 @@ def test_collect_live_providers_share_one_period_end(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        billing, "fetch_openrouter_daily_burn", lambda *_args: Decimal("0.43")
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: Decimal("10")
+    )
+    monkeypatch.setattr(
+        billing,
+        "fetch_openrouter_monthly_usage",
+        lambda *_args: (Decimal("2.50"), {date(2026, 8, 19): Decimal("2.50")}),
     )
 
     output = billing.collect(date(2026, 8, 19))
@@ -1023,8 +1173,10 @@ def test_collect_live_providers_share_one_period_end(monkeypatch, tmp_path):
         "azure",
     ]
     openrouter = output["providers"][1]
-    assert openrouter["forecastUsd"] == 5.16
-    assert openrouter["forecastPressure"] == 0.4148
+    assert openrouter["currentUsd"] == 2.5
+    assert openrouter["capUsd"] == 10.0
+    assert openrouter["currentPressure"] == 0.25
+    assert openrouter["forecastPressure"] >= 0.25
     azure = output["providers"][2]
     assert azure["kind"] == "prepaid"
     assert azure["currentUsd"] == 24.46
@@ -1065,7 +1217,12 @@ def _stub_collect_providers(monkeypatch, tmp_path, *, azure_daily=None):
         },
     )
     monkeypatch.setattr(
-        billing, "fetch_openrouter_daily_burn", lambda *_args: Decimal("0.43")
+        billing, "fetch_openrouter_monthly_limit", lambda *_args: Decimal("10")
+    )
+    monkeypatch.setattr(
+        billing,
+        "fetch_openrouter_monthly_usage",
+        lambda *_args: (_ for _ in ()).throw(billing.ProviderError("unavailable")),
     )
 
 

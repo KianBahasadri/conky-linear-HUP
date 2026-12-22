@@ -17,8 +17,7 @@ otherwise; the compact dimensions are described under placement below.
 ## Reading the map
 
 - The shared coordinate is percentage of each provider's own limit, never a sum
-  of unrelated dollars, minutes, and balances. Prepaid OpenRouter retains the
-  distinct runway meaning described below.
+  of unrelated dollars, minutes, and balances.
 - The scale starts at zero with a 100% maximum when all values fit. Overruns
   expand the maximum to the largest supplied percentage without rounding up,
   adding extra headroom, or clamping at 200%, keeping overruns visible past
@@ -98,12 +97,11 @@ This is independent of whether a provider exposes a daily API. AWS and
 GitHub Actions therefore gain a trail only on days the fetcher actually
 ran. Azure still seeds the same store from Cost Management daily rows when
 those are available, Blacksmith seeds it from `blacksmith usage` daily totals,
-and Tinfoil backfills completed days from its usage API, so those trails can
-be complete even if the overlay was not running on those days.
-OpenRouter's plotted pressure is remaining-runway
-future draw (the current point stays at today's position at zero), so its stored trail sits
-on the baseline; the same file still keeps dated total-usage samples for the
-burn-rate fallback.
+and Tinfoil backfills completed days from its usage API, and OpenRouter
+backfills daily month-to-date totals from its analytics API, so those trails
+can be complete even if the overlay was not running on those days.
+The observation store also keeps OpenRouter's dated `totalUsageUsd` samples
+for the local delta fallback when analytics is unavailable.
 
 Do not drop this store in favor of “current point plus forecast only.” The
 intention is that history accumulates from collection and is what draws the
@@ -111,24 +109,31 @@ historical line.
 
 ## OpenRouter
 
-OpenRouter is prepaid, so its percentage has a deliberately different meaning
-while sharing the same visual EOM edge:
+OpenRouter plots calendar month-to-date spend against this month's spend limit,
+starting from zero at the beginning of each month (UTC calendar month, matching
+OpenRouter's monthly budget reset):
 
 1. The credits API supplies total credits and total usage; their difference is
-   today's available balance.
-2. The analytics API supplies actual usage over the trailing 30 days. Average
-   daily burn is that real 30-day spend divided by 30.
-3. Expected future draw is average daily burn multiplied by the number of days
-   remaining through the common calendar EOM.
-4. The plotted pressure is expected future draw divided by today's available
-   balance. The current point therefore starts at zero future draw at today's
-   position.
+   today's remaining balance (kept as a diagnostic and credit-pool fallback).
+2. The analytics API supplies daily usage rows from the 1st of the month
+   through today. Their sum is month-to-date spend, and their cumulative totals
+   populate the historical trail on the map.
+3. The monthly spend limit comes from `/api/v1/key`'s
+   `workspace_default_member` monthly budget (or non-`key_limit`
+   `effective_budget` with `reset_interval: "monthly"`). Single-key limits
+   are ignored. If no monthly budget is configured, the fetcher falls back to
+   the month-start credit pool (`balance + spent`), matching Azure and Tinfoil.
+4. Current pressure is month-to-date spend divided by that monthly limit, and
+   the EOM forecast uses the same weighted daily pace (or linear month pace)
+   helper as AWS and Azure.
 
-If the analytics endpoint is unavailable, the fetcher derives burn from its
-own dated total-usage observations. It does not invent history: until two dates
-exist, OpenRouter renders its current point with no forecast line or endpoint marker.
-Top-ups do not distort this fallback because it uses cumulative total usage,
-not changes in remaining balance.
+If the analytics endpoint is unavailable, the fetcher derives month-to-date
+spend from its own dated `totalUsageUsd` observations (using the latest sample
+before the 1st as baseline, or the earliest earlier sample this month). It
+does not invent history: until a prior sample exists, OpenRouter renders at
+zero with no forecast line or endpoint marker. Top-ups do not distort this
+fallback because it uses cumulative total usage, not changes in remaining
+balance.
 
 ## Tinfoil
 

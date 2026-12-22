@@ -399,6 +399,11 @@ def patch_globals(namespace, name):
         namespace["fetch_aws_current"] = lambda *_: Decimal(22)
         namespace["fetch_openrouter_credits"] = lambda *_: {"balance": Decimal(40), "totalCredits": Decimal(100), "totalUsage": Decimal(60)}
         namespace["fetch_openrouter_daily_burn"] = lambda *_: Decimal("1.25")
+        namespace["fetch_openrouter_monthly_limit"] = lambda *_: Decimal(100)
+        namespace["fetch_openrouter_monthly_usage"] = lambda *_: (
+            Decimal("15"),
+            {dt.date(2026, 11, 10): Decimal("9"), dt.date(2026, 11, 12): Decimal("6")},
+        )
     elif name == "sample_gpu_usage.py":
         data = Path(os.environ["CONKY_BENCH_ROOT"]) / "benchmark-data"
         namespace["discover_gpus"].__defaults__ = (data / "drm",)
