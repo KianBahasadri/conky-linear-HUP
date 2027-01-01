@@ -109,35 +109,43 @@ for name, mark in pairs(ui.marks) do
   end
 end
 
--- Arc gauge: standard gauge draws no tick; peak hold gauge draws a 2px square-capped tick.
-local caps = {}
 cairo_new_path, cairo_stroke, cairo_fill = function() end, function() end, function() end
 cairo_set_line_width = function() end
-cairo_set_line_cap = function(_, cap) caps[#caps + 1] = cap end
+cairo_set_line_cap = function() end
 cairo_set_line_join = function() end
 cairo_set_source_rgba = function() end
 cairo_text_extents_t = { create = function() return { width = 10, x_advance = 10 } end }
 cairo_text_extents = function() end
 cairo_select_font_face, cairo_set_font_size, cairo_show_text = function() end, function() end, function() end
 
-local function has_square_cap(cap_list)
-  for _, c in ipairs(cap_list) do if c == 2 then return true end end
-  return false
-end
+-- Bars clamp their fills and keep the pace tick inside the track.
+local real_rect, drawn = ui.rect, {}
+ui.rect = function(_, x, y, w, h, color) drawn[#drawn + 1] = {x = x, w = w, color = color} end
+ui.bar({}, 10, 0, 200, {{130, ui.danger}, {25, ui.muted}}, 150)
+assert(drawn[1].color == ui.line and drawn[1].w == 200, 'the track spans the full width')
+assert(drawn[2].w == 200 and drawn[3].w == 50, 'fills are percentages of the track, clamped at its end')
+assert(drawn[4].color == ui.derived and drawn[4].x + drawn[4].w == 210, 'the tick stays inside the track')
+drawn = {}
+ui.bar({}, 0, 0, 100, {})
+assert(#drawn == 1, 'a bar without readings is only its track')
+drawn = {}
+ui.bar({}, 0, 0, 100, {{1, ui.accent}}, 0, 10)
+assert(drawn[2].w == 10, 'any use shows at least a thick bar\'s round cap')
+assert(drawn[3].x == 0 and drawn[4].x == 0, 'the gap around a tick stays inside the track')
+ui.rect = real_rect
 
-caps = {}
-ui.arc_gauge({}, 'cpu', 50, '%', 0, 0, 100, {reading = 50, max = 100, warning = 80, critical = 95})
-assert(not has_square_cap(caps), 'standard arc gauge must not draw a square-capped tick line')
+-- A dial's round fill ends at its reading and never passes the track.
+local real_arc, real_text, arcs = cairo_arc, ui.text, {}
+cairo_arc = function(_, _, _, _, from, to) arcs[#arcs + 1] = math.deg(to - from) end
+ui.text = function() return 0 end
+ui.dial({}, 'CPU', '50', '%', 40, 40, 30, 0.5, 0.7)
+assert(math.abs(arcs[1] - 270) < 0.01 and arcs[2] < 135 and arcs[2] > 120, 'half a reading fills half the dial')
+arcs = {}
+ui.dial({}, 'CPU', '—', '', 40, 40, 30)
+assert(#arcs == 1, 'a missing reading is only its track')
+cairo_arc, ui.text = real_arc, real_text
 
-caps = {}
-ui.arc_gauge({}, 'cpu', 50, '%', 0, 0, 100, {reading = 50, max = 100, peak = 80, peak_hold = true, warning = 80, critical = 95})
-assert(has_square_cap(caps), 'arc gauge with peak hold must draw a square-capped tick line')
-
-caps = {}
-ui.arc_gauge({}, 'cpu', '—', '', 0, 0, 100, {measured = false, max = 100, peak = 80, peak_hold = true})
-assert(not has_square_cap(caps), 'unmeasured arc gauge must not draw a square-capped tick line')
-
--- IBM Plex Sans at 11px draws PT one pixel wider than its cursor advance.
+-- Some glyphs draw wider than their cursor advance.
 -- A label given its measured width must survive ui.text's ink-based truncation.
 local metrics = {
   PT = {width = 14, x_advance = 13},

@@ -1,11 +1,8 @@
--- Budget map: the design guide's dynamic time/limit plane shared by every provider.
+-- Spend map: every provider's month on one plane, as percent of its own limit.
 return function(shared, repo_root)
   local data_path = repo_root .. '/cache/billing-usage-render.tsv'
   local ui = shared.ui
-  local warning_at = 75
-  local tilt_intensity = 0.2
-  local compression_intensity = 0
-  local severity_intensity = 0.8
+  local warning_at, ceiling = 75, 200
 
   local function split_tsv(line)
     local fields = {}
@@ -73,7 +70,6 @@ return function(shared, repo_root)
           forecast_pressure = tonumber(fields[9]) or 0,
           forecast_available = fields[10] == '1',
           source = unescape_tsv(fields[11]),
-          detail = unescape_tsv(fields[12]),
           history = {},
         })
       elseif fields[1] == 'history' then
@@ -91,18 +87,27 @@ return function(shared, repo_root)
     return status
   end
 
-  local names = {aws = 'AWS', openrouter = 'OpenRouter', github_actions = 'GitHub Actions',
-    blacksmith = 'Blacksmith', azure = 'Azure', tinfoil = 'Tinfoil'}
-  local logos = {aws = 'aws', openrouter = 'openrouter', github_actions = 'github-actions',
-    blacksmith = 'blacksmith', azure = 'azure', tinfoil = 'tinfoil'}
+  -- Insert the point where a path of {t, value} samples passes through `level`.
+  local function split_at(points, level)
+    local result = {}
+    for index, point in ipairs(points) do
+      local previous = points[index - 1]
+      if previous and (previous.value - level) * (point.value - level) < 0 then
+        local share = (level - previous.value) / (point.value - previous.value)
+        result[#result + 1] = {t = previous.t + (point.t - previous.t) * share, value = level}
+      end
+      result[#result + 1] = point
+    end
+    return result
+  end
 
-  -- Normalize every provider to percent of its own limit and classify it the
-  -- way the budget map's inspection text does.
+  local names = {aws = 'AWS', openrouter = 'OpenRouter', github_actions = 'GitHub',
+    blacksmith = 'Blacksmith', azure = 'Azure', tinfoil = 'Tinfoil'}
+  -- Normalize every provider to percent of its own limit and classify it.
   local function prepare(state)
     local model = {items = {}, elapsed = shared.clamp(state.elapsed, 0, 0.999), maximum = 100}
     for _, provider in ipairs(state.providers) do
-      local item = {id = provider.id, name = names[provider.id] or provider.code,
-        logo = logos[provider.id], stale = provider.stale, detail = provider.detail,
+      local item = {id = provider.id, name = names[provider.id] or provider.code, stale = provider.stale,
         ok = provider.ok, history = {}, stale_azure = provider.id == 'azure' and provider.stale}
       if provider.ok then
         local history_end = item.stale_azure and state.day or state.day - 1
@@ -123,6 +128,11 @@ return function(shared, repo_root)
         end
         item.forecast = item.current and provider.forecast_available and provider.forecast_pressure * 100 or nil
         model.maximum = math.max(model.maximum, item.current or 0, item.forecast or 0)
+        -- A stale Azure reading is too old to date an overrun.
+        if item.forecast and not item.stale_azure and item.current < 100 and item.forecast > 100 then
+          item.over_t = split_at({{t = item.current_t, value = item.current}, {t = 1, value = item.forecast}}, 100)[2].t
+          if not model.first_over or item.over_t < model.first_over.over_t then model.first_over = item end
+        end
       end
       if item.current and item.current > 100 then item.severity, item.status = 'danger', 'Over limit now'
       elseif item.forecast and item.forecast > 100 then item.severity, item.status = 'danger', 'Forecast over limit'
@@ -135,171 +145,145 @@ return function(shared, repo_root)
     return model
   end
 
-  -- Catalog defaults: overages drive tilt and compression, while the camera
-  -- stays at zero and the at-or-below-limit usage mapping remains linear.
+  local label_pitch = 18
+
+  -- Labels sit level with their line's end, pushed apart only when they collide.
+  local function place_labels(items, top, bottom)
+    for index, item in ipairs(items) do
+      local previous = items[index - 1]
+      item.label_y = math.max(item.target, previous and previous.label_y + label_pitch or top)
+    end
+    local limit = bottom
+    for index = #items, 1, -1 do
+      items[index].label_y = math.min(items[index].label_y, limit)
+      limit = items[index].label_y - label_pitch
+    end
+  end
+
+  local function percent(item) return string.format('%.0f%%', item.forecast or item.current) end
+  local function warm(item)
+    return (item.severity == 'danger' or item.severity == 'caution') and ui[item.severity]
+  end
+
+  -- The provider expected to use most of its limit, and when or whether it goes over.
+  local function draw_heading(cr, item, state, width)
+    ui.group(cr, item.stale and 0.6 or 1, function()
+      local left = ui.text(cr, percent(item), 0, 26, {size = 34, mono = true, bold = true, color = warm(item) or ui.ink}) + 6
+      local verdict = item.over_t and string.format('over on %d', math.ceil(item.over_t * state.days_in_month))
+        or item.status:lower()
+      ui.text(cr, verdict, width, 26, {size = 16, mono = true, color = warm(item) or ui.muted, align = 'right'})
+      ui.text(cr, item.name, left, 26, {size = 18, mono = true, color = ui.muted,
+        width = width - left - ui.width(cr, verdict, 16, true) - 10})
+    end)
+  end
+
   local function draw_map(cr, model, state, width, height)
-    local clearance = width < 480 and 8 or 16
-    local plane_width = width - 2 * clearance
-    local depth = height - 2 * clearance - 5
-    local baseline_y = height - clearance - 2
-    local maximum = model.maximum
-    local overage = math.max(0, maximum - 100)
-    local perspective = 0
-    if maximum > 132 then
-      perspective = (0.4 + 0.21 * math.min(5, (maximum - 132) / 100)) * tilt_intensity
-    elseif maximum > 100 then
-      perspective = (maximum - 100) / 32 * 0.4 * tilt_intensity
-    end
-    local compression = compression_intensity + severity_intensity * 0.6 * math.min(5, overage / 100)
-    local limit_usage = 100 * (1 + compression) / (overage + 100 * (1 + compression))
-    local function point(t, value)
-      local usage = value / maximum
-      if overage > 0 then
-        if value <= 100 then
-          usage = limit_usage * value / 100
-        else
-          local progress = (value - 100) / overage
-          local compressed = progress * (1 + compression) / (1 + compression * progress)
-          usage = limit_usage + (1 - limit_usage) * compressed
-        end
-      end
-      local distance = 1 + perspective * usage
-      return {width / 2 + (t - 0.5) * plane_width / distance,
-        baseline_y - depth * usage * (1 + perspective) / distance}
-    end
-    if maximum > 100 then
-      ui.polygon(cr, {point(0, 100), point(1, 100), point(1, maximum), point(0, maximum)}, ui.danger, ui.soft_alpha * 0.35)
-    end
-    for _, t in ipairs({0, 0.25, 0.5, 0.75, 1}) do
-      local a, b = point(t, 0), point(t, maximum)
-      ui.line_between(cr, a[1], a[2], b[1], b[2], ui.line, 1)
-    end
-    local ticks = {}
-    for tick = 0, maximum, 25 do
-      if tick <= 300 or (tick - 100) % 100 == 0 then
-        ticks[#ticks + 1] = tick
-      end
-    end
-    if ticks[#ticks] < maximum then ticks[#ticks + 1] = maximum end
-    for _, value in ipairs(ticks) do
-      local a, b = point(0, value), point(1, value)
-      local is_red = value >= 100 and (value - 100) % 100 == 0
-      if is_red then
-        ui.line_between(cr, a[1], a[2], b[1], b[2], ui.danger, 1.5, 0.4)
-      else
-        ui.line_between(cr, a[1], a[2], b[1], b[2], ui.line, 1)
-      end
-    end
-    local near_left, near_right = point(0, 0), point(1, 0)
-    ui.line_between(cr, near_left[1], near_left[2], near_right[1], near_right[2], ui.line_strong, 1.5)
-
-    -- Prepaid runway providers share the same zero-future-draw point. Spread
-    -- coincident logos horizontally; observations and forecasts keep their
-    -- original coordinates.
-    local mark_size = width < 480 and 16 or 22
-    local mark_positions, coincident = {}, {}
+    local notes, items = {}, {}
     for _, item in ipairs(model.items) do
-      if item.current and not item.stale_azure then
-        coincident[item.current] = coincident[item.current] or {}
-        table.insert(coincident[item.current], item)
-      end
+      if item.current then items[#items + 1] = item
+      else notes[#notes + 1] = item.name .. ' unavailable' end
+      if item.stale_azure then notes[#notes + 1] = 'Re-authenticate Azure' end
     end
-    for value, items in pairs(coincident) do
-      if #items > 1 then
-        local origin = point(model.elapsed, value)
-        local half_width, pitch = mark_size * 0.6, mark_size * 1.2 + 2
-        local span = (#items - 1) * pitch
-        local first = shared.clamp(origin[1] - span / 2, half_width, width - half_width - span)
-        for index, item in ipairs(items) do
-          mark_positions[item] = {first + (index - 1) * pitch, origin[2]}
-        end
-      end
+    table.sort(items, function(a, b)
+      local first, second = a.forecast or a.current, b.forecast or b.current
+      if first ~= second then return first > second end
+      return a.name < b.name
+    end)
+    if #items > 0 then draw_heading(cr, items[1], state, width) end
+    if #notes > 0 then
+      ui.status(cr, table.concat(notes, ', '), 0, #items > 0 and 44 or 26, 'danger', {width = width})
+    end
+    -- The heading already names the first line; the others are labeled at their ends.
+    local labeled, label_width = {table.unpack(items, 2)}, 6
+    for _, item in ipairs(labeled) do
+      label_width = math.max(label_width, 13 + ui.width(cr, percent(item), 18, true, true)
+        + ui.width(cr, item.name, 14, true))
+    end
+    local top, bottom = #notes > 0 and 60 or 42, height - 22
+    local plot_width, scale = width - label_width, math.min(ceiling, model.maximum)
+    local function px(t) return t * plot_width end
+    local function py(value) return bottom - math.min(scale, value) / scale * (bottom - top) end
+
+    local today = px(model.elapsed)
+    ui.rect(cr, 0, bottom, plot_width, 1, ui.line)
+    ui.rect(cr, 0, math.floor(py(100)), plot_width, 1, ui.muted, 0, 0.7)
+    ui.text(cr, 'Limit', 0, py(100) - 6, {size = 14, color = ui.muted})
+    local today_x = shared.clamp(today, 18, plot_width - 18)
+    ui.text(cr, 'Today', today_x, height - 5, {size = 14, align = 'center'})
+    if today_x > 40 then ui.text(cr, '1', 0, height - 5, {size = 14, color = ui.muted}) end
+    local first, over_x = model.first_over, nil
+    if first then
+      over_x = math.max(px(first.over_t), today_x + 30)
+      ui.text(cr, tostring(math.ceil(first.over_t * state.days_in_month)), over_x, height - 5,
+        {size = 14, align = 'center', color = ui.danger})
+    end
+    if today_x < plot_width - 40 and (over_x or 0) < plot_width - 26 then
+      ui.text(cr, tostring(state.days_in_month), plot_width, height - 5, {size = 14, color = ui.muted, align = 'right'})
     end
 
-    local plotted, stale_azure_mark = false, nil
-    for _, item in ipairs(model.items) do
-      if item.current or item.forecast then plotted = true end
-      local opacity = (item.severity == 'good' or item.severity == 'caution') and 0.45 or 1
-      if item.stale then opacity = opacity * 0.6 end
-      ui.group(cr, opacity, function()
-        local observations = {}
-        for _, sample in ipairs(item.history) do observations[#observations + 1] = sample end
-        if item.current and not item.stale_azure then
-          observations[#observations + 1] = {day = state.day, t = item.current_t, value = item.current}
+    for _, item in ipairs(items) do item.target = py(item.forecast or item.current) + 5 end
+    place_labels(labeled, top + 5, bottom)
+    -- Lowest first, so the provider closest to its limit is drawn on top.
+    for index = #items, 1, -1 do
+      local item = items[index]
+      local color = warm(item)
+      local stroke = index == 1 and 3 or 1.5
+      ui.group(cr, item.stale and 0.6 or 1, function()
+        local samples = {}
+        for _, sample in ipairs(item.history) do samples[#samples + 1] = sample end
+        if not item.stale_azure then
+          samples[#samples + 1] = {day = state.day, t = item.current_t, value = item.current}
         end
-        -- Only consecutive stored days join into a trail; a lone sample stays a point.
+        -- Fill whatever a stretch of the line spends above the limit.
+        local function fill_over(points)
+          local area = {{px(points[1].t), py(100)}}
+          for _, point in ipairs(split_at(split_at(points, 100), ceiling)) do
+            area[#area + 1] = {px(point.t), py(math.max(100, point.value))}
+          end
+          area[#area + 1] = {px(points[#points].t), py(100)}
+          ui.polygon(cr, area, ui.danger, 0.35)
+        end
+        -- Only consecutive stored days join; a lone day stays a point.
         local run = {}
-        for index, sample in ipairs(observations) do
-          local p = point(sample.t, sample.value)
-          sample.p = p
-          local previous = observations[index - 1]
-          if previous and sample.day == previous.day + 1 then run[#run + 1] = p
-          else
-            ui.polyline(cr, run, ui.accent, 2, 1, true)
-            run = {p}
+        local function flush()
+          if #run == 0 then return end
+          if item.severity == 'danger' then fill_over(run) end
+          local line = {}
+          for index, sample in ipairs(run) do line[index] = {px(sample.t), py(sample.value)} end
+          if #line == 1 then ui.circle(cr, line[1][1], line[1][2], 1.5, color or ui.muted) end
+          ui.polyline(cr, line, color or ui.muted, stroke)
+          run = {}
+        end
+        for position, sample in ipairs(samples) do
+          if position > 1 and sample.day ~= samples[position - 1].day + 1 then flush() end
+          run[#run + 1] = sample
+        end
+        flush()
+        local x, y = px(item.current_t), py(item.current)
+        if item.forecast then
+          local ahead = {{t = item.current_t, value = item.current}, {t = 1, value = item.forecast}}
+          if item.severity == 'danger' then fill_over(ahead) end
+          ahead = split_at(ahead, ceiling)
+          for index = 2, #ahead do
+            ui.dash(cr, px(ahead[index - 1].t), py(ahead[index - 1].value), px(ahead[index].t),
+              py(ahead[index].value), color or ui.muted, stroke, 3, 3)
           end
         end
-        ui.polyline(cr, run, ui.accent, 2, 1, true)
-        for _, sample in ipairs(observations) do
-          ui.circle(cr, sample.p[1], sample.p[2], 2, ui.accent)
-        end
-        local current = item.current and point(item.current_t, item.current)
-        local show_forecast = item.forecast and item.forecast >= 50
-        local endpoint = show_forecast and point(1, item.forecast) or nil
-        if current and endpoint then
-          ui.dash(cr, current[1], current[2], endpoint[1], endpoint[2], ui.derived, 2, 5, 5)
-          if (item.current or 0) > 100 or item.forecast > 100 then
-            local delta = item.forecast - (item.current or 0)
-            local crossing = delta ~= 0 and (100 - (item.current or 0)) / delta or 0
-            local boundary = point(item.current_t + (1 - item.current_t) * shared.clamp(crossing, 0, 1), 100)
-            local from = (item.current or 0) > 100 and current or boundary
-            local to = item.forecast > 100 and endpoint or boundary
-            ui.dash(cr, from[1], from[2], to[1], to[2], ui.danger, 2, 5, 5)
-          end
-        end
-        local mark = mark_positions[item] or current
-        if item.stale_azure then stale_azure_mark = mark end
-        if mark and not ui.mark(cr, item.logo, mark[1], mark[2], mark_size) then
-          ui.circle(cr, mark[1], mark[2], 4, ui.accent)
-          ui.circle(cr, mark[1], mark[2], 4, ui.canvas, 1, 2)
-        end
-        if endpoint then
-          local color = ui[item.severity] or ui.muted
-          if item.severity == 'good' then
-            ui.circle(cr, endpoint[1], endpoint[2], 3.5, color)
-          else
-            local radius = item.severity == 'caution' and 2 or 0
-            ui.rect(cr, endpoint[1] - 3.5, endpoint[2] - 3.5, 7, 7, color, radius)
-          end
-        end
+        ui.circle(cr, x, y, index == 1 and 4 or 2.5, color or ui.ink)
+        if index == 1 then return end
+        local left = plot_width + 8
+        left = left + ui.text(cr, percent(item), left, item.label_y,
+          {size = 18, mono = true, bold = true, color = color or ui.ink}) + 5
+        ui.text(cr, item.name, left, item.label_y,
+          {size = 14, mono = true, color = color or ui.muted, width = width - left + 1})
       end)
     end
-    if stale_azure_mark then
-      local label = 'Re-authenticate'
-      local x, y = stale_azure_mark[1], stale_azure_mark[2]
-      local gap = mark_size / 2 + 4
-      local badge_y = shared.clamp(y - 10, 0, height - 20)
-      local badge_width = ui.width(cr, label, 12, false, 'medium') + 16
-      local badge_x = x + gap
-      if badge_x + badge_width > width - 4 then
-        badge_x = x - gap - badge_width
-      end
-      ui.rect(cr, badge_x, badge_y, badge_width, 20, ui.canvas)
-      ui.badge(cr, label, badge_x, badge_y, 'danger')
-    end
-    if not plotted then
-      ui.text(cr, 'Budget data unavailable', width / 2, height / 2,
-        {size = 14, color = ui.muted, align = 'center'})
-    end
-    return height
   end
 
   local function draw()
     ui.draw(function(cr, width, height)
       local state = read_status()
       local model = prepare(state)
-      -- An empty dataset gets a visible message rather than a healthy-looking
-      -- empty plane.
       if #model.items == 0 then
         ui.callout(cr, 'Unavailable', state.error ~= '' and state.error or 'No billing data',
           0, 0, width, 'danger')
@@ -309,5 +293,5 @@ return function(shared, repo_root)
     end)
   end
 
-  return {draw = draw, _test = {prepare = prepare}}
+  return {draw = draw, _test = {prepare = prepare, place_labels = place_labels}}
 end

@@ -32,14 +32,15 @@ ui.text = function(cr, text, x, y, opts)
     w = w * scale, natural = natural * scale, color = opts.color} end
   return w
 end
+ui.circle = function() end
 ui.icon = function(_, name, x, y, size, color)
   assert(ui.icons[name], 'icon must be vendored: ' .. name)
   icons[#icons + 1] = {name = name, color = color, x = x * scale, y = y * scale, size = size * scale}
   return true
 end
-ui.badge = function(cr, text, right, y)
+ui.status = function(cr, text, right, y)
   local w = ui.width(cr, text, 12, false) + 16
-  boxes[#boxes + 1] = {text = text, x = (right - w) * scale, y = (y + 14) * scale,
+  boxes[#boxes + 1] = {text = text, x = (right - w) * scale, y = y * scale,
     w = w * scale, natural = w * scale}
   labels[#labels + 1] = text
   return w
@@ -103,11 +104,11 @@ assert(count('2×') == 0, 'session count is the glyphs')
 assert(count('15s') == 0 and count('1m') == 0, 'session idle is not drawn')
 assert(mark_count('eye') == 1 and count('2h') == 0, 'running CodeView keeps its open eye without index age text')
 assert(mark_count('eye-closed') == 1 and count('off') == 0, 'stopped CodeView uses a closed eye without text')
-assert(count('CI failed') == 1 and count('M11  U1') == 1, 'health badges and counts must survive long branches')
+assert(count('CI failed') == 1 and count('11 modified, 1 new') == 1, 'health badges and counts must survive long branches')
 for _, box in ipairs(boxes) do
-  if box.text == 'M11  U1' then
+  if box.text == '11 modified, 1 new' then
     assert(box.w == box.natural, 'counts must not truncate')
-    assert(box.color == ui.strong, 'counts must be in white')
+    assert(box.color == ui.ink, 'counts must be bright')
   end
 end
 width = 248
@@ -204,7 +205,7 @@ for _, busy in ipairs({0, 5, 14, 0}) do
   draw()
   assert(count('Chainreactor-paper') == 1 and count('bahasadri_cisc595') == 1,
     'status changes must never hide pinned repositories at the end')
-  assert((last_scale < 1) == (busy > 0), 'scale only when the list needs more room')
+  assert((last_scale < 1) == (busy == 14), 'scale only when the list needs more room')
 end
 fleet(5, true)
 draw()
@@ -228,21 +229,18 @@ files['git-status.json'] = [[{"ok":true,"repos":[
   {"name":"mixed","path":"/work/mixed","ok":true,"branch":"main","state":"dirty","staged":3,"modified":5,"ahead":1,"actions":"ok"}]}]]
 files['sessions.json'] = '{"ok":true,"devices":[],"sessions":[]}'
 draw()
-assert(count('S3') == 1 and count('M5') == 1 and count('ahead 1') == 1, 'mixed counts draw distinct runs')
-for _, box in ipairs(boxes) do
-  if box.text == 'S3' then assert(box.color == ui.muted, 'staged count must be muted') end
-  if box.text == 'M5' then assert(box.color == ui.strong, 'modified count must be white') end
-  if box.text == 'ahead 1' then assert(box.color == ui.muted, 'ahead count must be muted') end
-end
+assert(count('3 staged, 5 modified') == 1 and count('1 ahead') == 1,
+  'working-tree counts replace the word Dirty and the rest stay below')
+assert(count('1') == 1 and count('needs attention') == 1 and count('of 1') == 1, 'the heading counts open repositories')
 
 width = 160
 files['git-status.json'] = [[{"ok":true,"repos":[
   {"name":"mixed_wrap","path":"/work/mixed_wrap","ok":true,"branch":"feature/long-branch-name-forces-wrap","state":"dirty","staged":1,"modified":2,"untracked":3,"ahead":4,"behind":5,"stash":6,"actions":"ok"}]}]]
 draw()
-assert(count('M2  U3') == 1, 'wrapped dirty counts group and render')
+assert(count('Dirty') == 1, 'counts too wide for the name line leave the word')
 for _, box in ipairs(boxes) do
-  if box.text == 'M2  U3' then assert(box.color == ui.strong, 'wrapped dirty counts must be white') end
-  if box.text == 'S1' then assert(box.color == ui.muted, 'wrapped staged count must be muted') end
+  if box.text:find('2 modified', 1, true) then assert(box.color == ui.ink, 'wrapped changes must be white') end
+  if box.text:find('1 staged', 1, true) then assert(box.color == ui.muted, 'wrapped staged count must be muted') end
 end
 
 -- Presence icons must align vertically across rows whether formed by multiple devices or device + CodeView (running or stopped)

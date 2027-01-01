@@ -784,7 +784,7 @@ def main():
     atomic_write_text(OUTPUT_PATH, output)
     atomic_write_json(CARDS_PATH, cards_payload)
     card_count = len(cards_payload.get("cards") or [])
-    # Height is ${lua_parse linear_height_spacer}. Do not rewrite generated
+    # The window keeps its planned size. Do not rewrite generated
     # configs or SIGUSR1 Conky: that destroys the window and the cards vanish.
     overlay_height = linear_overlay_height(card_count)
     log_event(

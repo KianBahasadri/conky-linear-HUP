@@ -1,61 +1,35 @@
 # Billing forecast panel
 
-Every provider shares one budget map in the bottom right, with time running
-left to right and usage increasing from the near bottom edge toward the far
-edge. It uses the design guide catalog's dynamic projection defaults: 20%
-overage tilt, 0% baseline bar compression, and 80% overage severity.
-`compressNonOverage` and `dynamicCamera` remain off. Shared appearance and
-layout are owned by the [Desktop design system](design-system.md).
-
-The plane is rectangular when every value fits within 100%. Above that limit,
-the fitted maximum drives perspective tilt and compression of the upper
-overage intervals, following the guide's `budget-map-plot.js` mapping. Usage
-through 100% remains linear before perspective projection, and the visible
-base stays at zero. Marker clearance is 8px below 480px window width and 16px
-otherwise; the compact dimensions are described under placement below.
+All providers share one chart in the bottom right, with the month running left to
+right and usage rising as a percentage of each provider's own limit. Shared
+appearance and layout are owned by the [Desktop design system](design-system.md).
 
 ## Reading the map
 
-- The shared coordinate is percentage of each provider's own limit, never a sum
-  of unrelated dollars, minutes, and balances.
-- The scale starts at zero with a 100% maximum when all values fit. Overruns
-  expand the maximum to the largest supplied percentage without rounding up,
-  adding extra headroom, or clamping at 200%, keeping overruns visible past
-  the 100% limit on the period-end edge.
-- A solid cyan trail with sample dots is real stored daily observations, ending
-  at the current marker at today's position. Missing history days break the
-  trail instead of being interpolated, and a single stored day stays a point.
-- The current marker is the provider's own vector mark, with no vertical line
-  connecting the markers. Logos sharing exactly the same current value sit
-  side by side around that point, bounded by the window; their observations
-  and forecast paths retain the exact data coordinates.
-  For forecasts reaching at least 50% usage by
-  month-end, a dashed violet connector runs from it toward
-  the month-end edge, turning red only where it passes 100%. Trajectories that
-  fall under 50% usage by the end of the month omit the predicted line.
-- The forecast endpoint's shape is its severity: a small solid circle (radius
-  3.5px) for forecasts at or below the warning threshold (75%), a 2px-radius
-  square (7×7px) for near-limit forecasts, and a sharp square for a projected
-  overrun, with no hollow center.
-- The dark cockpit treatment keeps a known forecast at or below 100% at 45%
-  opacity unless current usage already exceeds the limit. This applies to the
-  entire provider group, including its trail, dots, logo, and endpoint. Overruns
-  and missing forecasts retain full opacity; stale data multiplies the resting
-  opacity by 60%. This is a passive overlay, so there is no hover highlight.
-- The reference area remains subdued: the 100% boundary uses the danger color
-  at 40% opacity, and the overrun fill uses the 14% danger tint at 35% opacity
-  (4.9% effective alpha). Actual overrun segments and their sharp endpoints keep
-  full emphasis.
-- Gridlines every 25 points up through the third red bar (300%, with intermediate
-  25% ticks omitted above 300%), and the 100% boundary and each subsequent 100%
-  overage marker repeating the 1.5px danger stroke at 40% opacity, are the map's
-  only reference marks. It carries no text.
-- With no providers at all, an explicit `Unavailable` callout replaces the map.
+- The heading names the provider expected to use the most of its limit, with its
+  month-end forecast, or current usage when there is none. Its right edge gives the
+  day it goes over (`over on 23`), or whether it is within or near the limit.
+- The gray line is the 100% limit. The scale ends there, or at the largest current
+  or forecast value above it, clamped at 200%.
+- A solid line is stored daily history up to the dot, which is today. Missing days
+  break the line instead of being interpolated, and a lone day stays a point.
+- The area a line spends above the limit is filled in danger. The earliest forecast
+  overrun names its day on the date axis. Providers already over
+  the limit, and stale Azure readings, are not dated.
+- A dashed line runs from today to the month-end forecast. A provider without one
+  stops at its dot.
+- Every other provider is labeled with the same figure beside its line's end.
+  Labels move apart only when they would overlap.
+- Forecasts at or above 75% are caution, and usage or forecasts above 100% are
+  danger. Everything else stays neutral. Only the provider in the heading has a heavy line.
+- Values are never summed across unrelated dollars, minutes, and balances, and the
+  chart does not show amounts.
+- Stale data is dimmed. Providers that failed are named between the heading
+  and the chart.
+- With no providers at all, an explicit `Unavailable` callout replaces the chart.
 
-The earlier affine diamond and Cairo design sources are preserved in the
-[billing design archive](billing-mockups/README.md). The design guide's own
-budget map registers this repository's provider marks; `conky/provider-marks.lua`
-holds the same vectors.
+The earlier budget map designs are preserved in the
+[billing design archive](billing-mockups/README.md).
 
 AWS is normalized against its live monthly COST budget. The component never
 adds provider dollar values together. Current pressure is month-to-date spend
@@ -117,7 +91,7 @@ OpenRouter's monthly budget reset):
    today's remaining balance (kept as a diagnostic and credit-pool fallback).
 2. The analytics API supplies daily usage rows from the 1st of the month
    through today. Their sum is month-to-date spend, and their cumulative totals
-   populate the historical trail on the map.
+   populate the historical line.
 3. The monthly spend limit comes from `/api/v1/key`'s
    `workspace_default_member` monthly budget (or non-`key_limit`
    `effective_budget` with `reset_interval: "monthly"`). Single-key limits
@@ -201,9 +175,8 @@ hours before retrying Cost Management; the cooldown is persisted per Azure
 subscription, so frequent polls do not keep hammering the throttled endpoint.
 
 When Azure data goes stale, its logo and cached forecast stay anchored to the
-last recorded day and value. A red `Re-authenticate` badge appears to the right
-of the logo, or to its left if the label would run past the window edge. A
-successful refresh clears the badge and resumes plotting at today's position.
+last recorded day and value. `Re-authenticate Azure` appears above the chart until a
+successful refresh, which resumes plotting at today's position.
 
 ## GitHub Actions
 
@@ -299,14 +272,9 @@ refreshes only a few times per day.
 ## Placement and lifecycle
 
 The launcher creates one billing window per monitor pinned to the bottom right
-below the resource monitor. Its width matches the side margin space (316px on
-standard wide displays, 260px on narrower displays), leaving a 12px gutter
-alongside the centered rate limit panel. The visible map is 112px deep, inside
-a 128px-tall window at these widths, so its visible top and bottom edges sit
-flush with the rate limit panel's top and bottom edges while marker clearance
-extends outside the grid.
-This alignment follows rate limit panel position overrides unless billing
-has its own explicit vertical position.
+below the resource monitor, in the right rail. It is 166px tall, or as tall as the quota panel when that needs more, and shares the
+rate limit panel's bottom edge, including when that panel's position is
+overridden, unless billing has its own explicit vertical position.
 Explicit `BILLING_GAP_X`/`BILLING_GAP_Y` overrides retain their
 right-edge/bottom-edge meaning. The fetch loop is independent of the GitHub
 contribution calendar and does not read or write its cache or renderer state.

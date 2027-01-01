@@ -57,7 +57,7 @@ Three cases worth knowing:
   They are not inbound logins, and counting them as unidentified remotes turns
   the whole panel red the moment a tmux server starts, so they are dropped.
 - **A remote login with no tailnet identity** is the state worth making loud. It
-  gets the `alert` state and a square `Unknown remote` danger badge.
+  gets the `alert` state and an `Unknown remote` status in danger.
 - **The local VT (`tty2`) is filtered** — it sits `2d` idle and would sink to the
   bottom while its Kittty `pts/*` clients drive `tmux` on `xterm-kitty`. `who`
   never lists those `pts/N` as logins, so the `tty`→`session` join misses them.
@@ -107,16 +107,16 @@ timestamps are printed. Eyes always use neutral grey.
 Individual session names, window counts, and pane counts are omitted from joined
 repository rows. They remain in the cache.
 
-Settled rows normally take 18px and rows with Git badges 36px. Crowded metadata
+Settled rows normally take 24px and rows with a Git status 42px. Crowded metadata
 can add lines. Branches truncate first, preserving the Git
 counts and presence; counts wrap as complete tokens when necessary. Repository
-health badges retain the ordering described in [Git status](git.md).
+health states retain the ordering described in [Git status](git.md).
 
 Session and CodeView records contribute presence only when they match a
 repository in the visible Git fleet. Sessions in the home directory or other
 unmatched paths do not create standalone rows; their records remain in the
 session cache. Logins that are not driving a session are left off that list.
-Unknown remote logins retain their square danger badge, even when they are
+Unknown remote logins retain their danger status, even when they are
 attached to a session already shown in a repository row.
 
 ## Placement

@@ -24,10 +24,6 @@ function conky_draw_linear_cards()
   renderer('linear-card-renderer.lua').draw()
 end
 
-function conky_linear_height_spacer()
-  return renderer('linear-card-renderer.lua').height_spacer()
-end
-
 function conky_draw_rate_limit_panel()
   renderer('rate-limit-panel-renderer.lua').draw()
 end

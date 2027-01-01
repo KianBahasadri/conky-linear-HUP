@@ -2,33 +2,43 @@
 
 ## Display
 
-The provider mark (brand logo) and its pace percentage are centered on the
-vertical middle of each provider group. Three equal rows put them on the second
-row; four put them on the boundary between the second and third. The account
-name and quota windows follow. Reset countdowns occupy a fixed-width
-Reset countdowns render as a single left-aligned readout (`4h 59m`, `1d 23h`) in
-the fixed-width countdown column flanking the flat observed-data bars on the right,
-keeping the time cohesive and bar lengths uniform.
-Pool-distinguishing labels (like `Auto`, `API`, `Reserve`, or `Argon`) flank
-on the left. Standard interval windows (`5h`, `7d`, `Month`) omit the leading label so
-bars start directly beside the account name.
-Every row starts its account name at the same left edge, directly after the
-provider gutter. A known banked-reset count is one apostrophe per reset
-immediately after that account name. Zero and unknown counts add none. Each
-column's name area is the widest name-plus-apostrophe span in that column,
-so a gap that every row in the column would share is closed. A shorter name or
-fewer apostrophes keeps only its own difference, and that column's bars stay on
-one origin. Names still ellipsize within the width left after their own
-apostrophes.
-A single horizontal rule separates provider sections in a column. A column with only one provider has no rule. Wide panels use a fixed 112px-high band aligned with the neighboring billing map, retaining two columns regardless of account count. Provider groups are assigned to the column that keeps both sides balanced by actual row pitch, including taller stacked Gemini Pro rows. A dominant provider splits its alphabetically sorted rows across both columns when leaving it whole would squish one side or force paging while the other has spare room. The earliest canonical provider stays on the left, and equal balances keep a stable assignment across refreshes. Each column redistributes its row spacing to fill that band when profiles are added or removed, including during cache refreshes. Rows keep their minimum readable pitch; an overflowing column reserves a 16px footer and rotates through its own pages within the same band. Provider identity does not determine bar color. Shared typography, colors, and
-overflow are owned by the [Desktop design system](design-system.md).
+From 840px wide the panel has two layouts, chosen with `RATE_LIMIT_PANEL_LAYOUT`:
 
-On monitors narrower than 1600px, the panel uses the full center column width.
-Single-column panels below 880px use compact 24px account rows; below 560px,
-quota windows stack beside the account name with enough height for each bar.
-When all accounts fit, these narrow lists sit at the bottom of their allocated
-region. The allocation for neighboring overlays stays unchanged. At 1280×1024,
-the 608px-wide panel shows the current 13 accounts together without paging.
+- `stacked` (default): two columns, so bars are long. Each provider has a label left of
+  its rows, only as wide as its text needs: the average pace delta, the name in bold,
+  and the outlook in smaller type. A lone account named `default` shows no name.
+- `columns`: up to four providers next to each other, so bars are short. The delta,
+  name, and outlook share one line over the rows. A provider with a single account
+  lists that account's windows as rows, each with a full-width bar.
+
+In both, the largest provider comes first and each joins the shortest column so far, so
+surplus providers end up underneath. Fewer providers than columns share the full width.
+The outlook is the account that is out and when it is back (`bolt back in 2d 11h`),
+else the one that runs out soonest before its reset (`bolt out in 13h`), else
+`lasts to reset`. A line above the rows names their windows from left to right. Each
+window is a thick bar with its countdown beside it; bars that would be shorter than 30px
+take the countdown's space.
+
+Columns start level and the tallest one reaches the band's bottom edge. Rows tighten
+from 28px to 20px, or from 30px to 24px in `columns`, before the 166px band, spend map
+included, grows up to 240px. Past that a column rotates through pages with its own 16px
+footer.
+
+The outlook extends each window's average rate since it opened. Windows less than a
+tenth elapsed and stale accounts make no prediction. It takes the color of the bar
+it describes, and stays muted while that bar is healthy.
+
+Below 840px the panel is one list of 24px rows that sits at the bottom of its
+region. The provider mark and its average pace are centered on each provider's
+rows, with a rule between providers. Pool labels (`Auto`, `API`, `Incl`,
+`Reserve`, `Argon`) precede their bars; standard `5h`, `7d`, and `30d` windows
+omit theirs. Below 560px the windows stack under each other.
+
+A known banked-reset count is one apostrophe per reset immediately after the
+account name. Zero and unknown counts add none. The name area is as wide as the
+widest name plus its apostrophes, so all bars in a column share one origin.
+Shared typography, colors, and overflow are owned by the
+[Desktop design system](design-system.md).
 
 - Accounts sort alphabetically within each provider, regardless of plan tier.
 - A row without usable windows remains visible with `Retrying:` and its error.
@@ -40,10 +50,10 @@ the 608px-wide panel shows the current 13 accounts together without paging.
 - Reset labels count down (`3h 16m`, `6d 8h`). A window with nothing used and
   no pending reset shows its full span (`5h`, `7d`) and no pace tick.
   `wait` means the countdown ended while usage remains.
-- The provider's average pace delta in percent (`%`) sits beside its
-  brand logo at the group's vertical center, in derived-data color. There is no
-  separate summary row and no combined pace value. The vertical tick on each
-  eligible bar uses the same derived color.
+- The provider's average pace delta and the vertical tick on each eligible bar
+  share the derived color. There is no combined pace value across providers.
+- A window used more than 20 points ahead of its pace turns caution, along with
+  its account name.
 - Cache refreshes do not resize or reload windows. Startup bounds the list and
   excess rows rotate through the available region.
 
@@ -156,7 +166,7 @@ pace ticks nor the provider average. See
 - The derived-color tick is **expected** usage for on-pace spend: `expected = (windowSeconds - remainingSeconds) / windowSeconds * 100` (elapsed time through the reset window, not `usedPercent`). Ticks render on top of the bar fill with full opacity (`1.0`) when positioned within the filled progress region (`expected <= usedPercent`), and quieter opacity (`0.7`) when ahead on the empty track.
 - **Visibility:** hide the tick while none of the reset window has elapsed (`expected <= 0`). Unused sliding resets report remaining equal to the full duration at fetch time; treat those as not elapsed even after later wall-clock countdown. Show the tick as soon as any of the window has elapsed (`expected > 0`), even at 0% fill or the left edge. Do not gate on `usedPercent`, and do not hide based on pixel/rounded display position. A window that has not started has its whole span ahead of it, not behind it: treat its zero countdown as fully remaining so the tick stays hidden instead of pinning to the right edge.
 - Per-provider summary deltas include all accounts, properly capacity-weighted by tier: Pro accounts carry 20x the weight of Free accounts on Cursor and Gemini. On Codex, Pro carries 400x, Plus carries 20x, and Free carries 1x (maintaining a 20x ratio between each tier).
-- Each provider group shows one pace value, its average delta, beside the group name.
+- Each provider group shows one pace value, its average delta: with its name on wide panels, beside the mark in the list.
 
 ## Disable
 

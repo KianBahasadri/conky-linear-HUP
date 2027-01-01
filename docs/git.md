@@ -57,26 +57,31 @@ See [Configuration](configuration.md) for the full variable table.
 
 ## Reading the panel
 
-A settled repository — clean, with no failed or running workflow — is a single
-muted line carrying its name, plus its branch at the right edge when that
-branch is not a default (`GIT_DEFAULT_BRANCHES`). Session and CodeView presence
-are described in [Sessions in the repository panel](sessions.md).
+The heading counts the repositories that are not settled out of all shown, or says
+that all are settled. They come first, each starting with two lines: a dot, its name,
+and one status, then the branch and the remaining nonzero counts (staged, modified,
+new, conflicted, ahead, behind, stashed). Modified and new counts are bright, others
+muted. Failed scans show their error text in place of the counts.
 
-Any other repository starts with two lines: its name with one badge, then the branch
-and nonzero counts (`S` staged, `M` modified, `U` untracked, `C` conflicted,
-ahead, behind, and stash). Modified (`M`) and untracked (`U`) counts render in
-white to highlight working tree changes, while other counts remain muted. Failed
-scans retain their error text in place of the counts.
+A settled repository is clean, with no failed or running workflow. It keeps a muted
+line of its own while it shows a non-default branch (`GIT_DEFAULT_BRANCHES`) or
+session and CodeView presence, described in
+[Sessions in the repository panel](sessions.md). The rest run on as one closing
+paragraph of names.
 
-The badge names the worst thing true of the repository, in the fetcher's own
+The status names the worst thing true of the repository, in the fetcher's own
 severity order with the Actions result folded in — `Error`, `Conflicts`,
 `CI failed`, `Detached`, `Behind n`, `Dirty`, `Stashed`, `Ahead n`, then
-`CI running`. A passing run draws no badge at all: it is the baseline, and
-spending a green pill on it buries the rows that need attention. A stale cache
-is named in the panel's footer line.
+`CI running`. A passing run draws no status at all: it is the baseline, and
+spending a word on it buries the rows that need attention. A stale cache
+is named in the panel's footer line. `Dirty` gives way to the staged, modified, and
+new counts when they fit beside the name. Ordinary unfinished work (`Dirty`, `Stashed`,
+`Ahead n`, `CI running`) has neutral text and an accent dot; the rest are caution or
+danger.
 
 The list uses the [Desktop design system](design-system.md). The renderer keeps
-the fetcher's severity order and shows every selected repository at once. The
+the fetcher's severity order within each group and shows every selected repository at
+once. The
 transparent window reserves the available left rail above the bottom widgets,
 independently of the cache contents at launch. On every draw, rows use their
 normal text size while they fit; if the list fills the rail, the renderer scales

@@ -70,7 +70,7 @@ return function(shared, repo_root)
       local state = read_state()
       if not state.ok then ui.callout(cr, 'Unavailable', state.error, 0, 0, width, 'danger'); return end
       local rows = rows_for(state)
-      if #rows == 0 then ui.text(cr, 'No tmux sessions', 0, 16, {size = 13.5, color = ui.muted}); return end
+      if #rows == 0 then ui.text(cr, 'No tmux sessions', 0, 16, {size = 15, color = ui.muted}); return end
       local first, last, page = ui.rows(#rows, height, pitch, 0)
       for index = first, last do
         local y = (index - first) * pitch
@@ -79,20 +79,20 @@ return function(shared, repo_root)
           local device = row.device
           local label = device.state == 'alert' and 'Unknown remote' or device.state == 'live' and 'Connected' or 'Idle'
           local kind = device.state == 'alert' and 'danger' or device.state == 'live' and 'good' or 'neutral'
-          local badge_width = ui.badge(cr, label, width, y + 1, kind, {right = true})
-          ui.text(cr, device.name, 0, y + 15, {size = 13.5, bold = 'medium', width = width - badge_width - 12})
+          local status_width = ui.status(cr, label, width, y + 15, kind, {right = true})
+          ui.text(cr, device.name, 0, y + 15, {size = 15, bold = 'medium', width = width - status_width - 12})
           local age_width = ui.text(cr, device.age, width, y + 33,
-            {size = 12, mono = true, color = ui.muted, align = 'right'})
+            {size = 14, mono = true, color = ui.muted, align = 'right'})
           local origin = device.os == 'local' and 'Local login' or ('Remote login · ' .. device.os)
           local target = device.session and ('To ' .. device.session) or 'No attached session'
           ui.text(cr, origin .. ' · ' .. target, 0, y + 33,
-            {size = 12, mono = true, color = ui.muted, width = width - age_width - 12})
+            {size = 14, mono = true, color = ui.muted, width = width - age_width - 12})
         else
           local session = row.session
           local dashboard = session.windows == 0 and session.codeviewPresent
           local status = dashboard and 'Dashboard' or session.attached and 'Attached' or 'Detached'
-          local badge_width = ui.badge(cr, status, width, y + 1, session.attached and 'good' or 'neutral', {right = true})
-          ui.text(cr, session.name, 0, y + 15, {size = 13.5, bold = 'medium', width = width - badge_width - 12})
+          local status_width = ui.status(cr, status, width, y + 15, session.attached and 'good' or 'neutral', {right = true})
+          ui.text(cr, session.name, 0, y + 15, {size = 15, bold = 'medium', width = width - status_width - 12})
           local note, color = session.attached or session.path, ui.muted
           if session.codeviewPresent then
             if session.codeviewRunning then
@@ -101,11 +101,11 @@ return function(shared, repo_root)
             else note, color = 'Codeview stopped', ui.danger end
           end
           local note_width = ui.text(cr, note, width, y + 33,
-            {size = 12, color = color, align = 'right', width = width * 0.6})
+            {size = 13, color = color, align = 'right', width = width * 0.6})
           local context = dashboard and ('Port ' .. session.port) or
             string.format('%dw / %dp · idle %s', session.windows, session.panes, ui.ago(session.idleSeconds))
           ui.text(cr, context, 0, y + 33,
-            {size = 12, mono = true, color = ui.muted, width = width - note_width - 12})
+            {size = 14, mono = true, color = ui.muted, width = width - note_width - 12})
         end
       end
       ui.footer(cr, page, width, height)

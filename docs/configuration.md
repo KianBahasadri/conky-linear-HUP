@@ -38,6 +38,7 @@ outside its assigned region.
 | Variable | Purpose |
 | --- | --- |
 | `RATE_LIMIT_PANEL_ENABLED` | Set to `0` to disable |
+| `RATE_LIMIT_PANEL_LAYOUT` | `stacked` (default) has two columns with the large number left of its rows; `columns` puts up to four providers next to each other with the number on top. Applies when the panel is at least 840px wide. Restart to apply |
 | `RATE_LIMIT_PANEL_GAP_Y` | Vertical gap from the bottom screen edge (empty uses coordinated layout) |
 | `RATE_LIMIT_CHANGED_INTERVAL` | Short repoll delay while usage is active (default `60`) |
 | `RATE_LIMIT_UNCHANGED_INTERVAL` | Long repoll delay after idle past the recent-change window (default `300`) |
@@ -117,8 +118,9 @@ Pioneer env vars (`PIONEER_API_KEY`, `PIONEER_USAGE_LABEL`, `PIONEER_MONTHLY_CRE
 | `GITHUB_TOKEN` | Optional auth for GraphQL `401`-day calendar; falls back to `gh` auth token |
 | `GITHUB_HISTORY_DAYS` | Calendar window in days when authenticated (default `401`, max `730`) |
 | `GITHUB_OVERLAY_ENABLED` | Set to `0` to disable |
-| `GITHUB_GAP_X` | Left offset in px; empty follows the center column |
-| `GITHUB_GAP_Y` | Bottom offset in px; empty sits above the AI usage region |
+| `GITHUB_CALENDAR` | `vertical` (default) runs the calendar down the right edge, with a compact left stack level with the quota band; `horizontal` puts it above the spend map, with a taller left stack and full-width charts. Restart to apply |
+| `GITHUB_GAP_X` | Left offset in px; empty follows the right rail |
+| `GITHUB_GAP_Y` | Bottom offset in px; empty sits above the spend map |
 | `GITHUB_REFRESH_SECONDS` | Fetch interval |
 | `GITHUB_TIMEOUT_SECONDS` | Request timeout |
 
@@ -162,24 +164,19 @@ Displayed training and weight metrics belong to the [weather and running overlay
 | `RESOURCE_MONITOR_OVERLAY_ENABLED` | Set to `0` to disable |
 | `RESOURCE_MONITOR_GAP_X` | Horizontal gap from the right screen edge |
 | `RESOURCE_MONITOR_GAP_Y` | Optional vertical gap override; when unset, follows Linear’s per-monitor `gap_y` so panels align |
-| `RESOURCE_HISTORY_SAMPLES` | Samples retained per history trace; defaults to `90` |
-| `RESOURCE_NETWORK_MAX_MBPS` | Optional fallback or ceiling override for network plots in MB/s; defaults to `12.5` when no weekly history exists |
-| `RESOURCE_DISK_MAX_MBPS` | Fixed ceiling for both disk read/write gauges in MB/s; defaults to `500` |
-| `RESOURCE_PEAK_DECAY_RATE` | Optional peak hold decay rate as a fraction (or percent) of channel maximum per second; defaults to `0.0005` (0.05%/s, slowed 100× from the design guide's 5%/s baseline) |
+| `RESOURCE_NETWORK_MAX_MBPS` | Optional fallback or ceiling override for network dials in MB/s; defaults to `12.5` when no weekly history exists |
+| `RESOURCE_DISK_MAX_MBPS` | Fixed ceiling for both disk read/write dials in MB/s; defaults to `500` |
+| `RESOURCE_PEAK_DECAY_RATE` | Peak hold decay as a fraction (or percent) of the scale per second; defaults to `0.0005` |
 
-CPU, memory, network in, and network out share the first row. Each GPU gets its
-own labeled gauge, followed by disk read and disk write. On the Intel UHD / RTX
-4060 machine, the second row is Intel, NVIDIA, disk read, and disk write,
-aligned to the same four-column grid. GPU order follows PCI addresses; readings,
-history, and peaks remain separate for each device.
-Dials are at most 68px across in a compact right-aligned 4×2 grid inside a
-176px-tall region at the top right. Each is
-a compact 270° arc gauge with its symbol in the upper dome, centered numeral and
-unit at the midline, and a 2px square-capped peak hold tick indicator decaying back down slowly when readings fall. CPU, memory, and GPU are fixed at 0–100%.
+Readings fill rows of four round-capped 270° dials: CPU, memory, network down and up,
+then each GPU, disk read, and disk write. GPU order follows PCI addresses; readings
+and peaks remain separate for each device. A dot holds each dial's recent peak: it
+jumps up with a spike and falls back slowly. CPU, memory, and GPU are fixed at 0–100%.
 The network dials use the highest recorded usage on the active network in the last week
 (`cache/resource-net-peaks.tsv`) as the scale ceiling. A reading above its plot maximum
-keeps its real number and is clipped only in the gauge fill. Utilization at or above 80% turns the
-active fill and number caution, and 95% turns them danger. When readings rise, the peak tick indicator is immediately pushed up; when readings fall, it decays back down slowly at 0.05% of channel maximum per second (slowed 100× from the design guide's 5%/s baseline; configurable via `RESOURCE_PEAK_DECAY_RATE`), with the active fill arc path terminating under the tick line so its rounded cap hides beneath it.
+keeps its real number and is clipped only in the fill. Utilization at or above 80% turns the
+number and fill caution, and 95% turns them danger. Percentages omit their sign; rate
+units follow the label.
 
 `scripts/sample_gpu_usage.py` discovers GPUs through DRM and publishes one
 shared snapshot for all monitors at the [resource monitor's update interval](caches.md#fetch-intervals).
@@ -198,17 +195,14 @@ failures leave Intel sampling available.
 Disk rates sum read/write byte deltas from whole disks in
 `/proc/diskstats` that have a backing device in `/sys/block`; partitions and
 virtual devices such as encrypted mappings are excluded to avoid double counting.
-New or reset devices wait for a fresh pair of samples. Reads use an arrow out
-of the drive; writes use an arrow into it. Both share the configured fixed
+New or reset devices wait for a fresh pair of samples. Both share the configured fixed
 ceiling and 80%/95% bands, which represent throughput relative to that scale,
 not the drive's busy-time percentage. Rates use B/s, KB/s, MB/s, or GB/s with
 1024-based units and compact precision to fit the smaller dials.
 
-Positions come from elapsed time rather than sample index, so a delivery gap
-longer than 1.5 update intervals breaks the trace instead of being bridged.
 Until two samples exist, CPU, Intel GPU, network, and disk rates show an em dash with no unit rather
 than an invented zero. GPU and disk availability are independent of the network.
-Each monitor retains its own samples for the active
+Each monitor retains its own peaks for the active
 Conky session.
 
 Load average, the interface name, and uptime are no longer drawn. The design

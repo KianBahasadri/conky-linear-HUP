@@ -1262,12 +1262,12 @@ def test_launcher_scales_hidpi_monitors_to_logical_coords_and_exports_ui_scale(t
     weather0 = (repo / "conky" / "generated" / "weather-overlay-0.conkyrc").read_text(encoding="utf-8")
     weather1 = (repo / "conky" / "generated" / "weather-overlay-1.conkyrc").read_text(encoding="utf-8")
     # Logical 1920x1200 (head 0) and 1920x1080 (head 1), not double-scaled 3840x2400/2160.
-    assert "  gap_x = 136," in weather0
-    assert "  gap_y = 1080," in weather0
-    assert "  minimum_width = 188," in weather0
-    assert "  minimum_height = 112," in weather0
-    assert "  gap_x = 136," in weather1
-    assert "  gap_y = 960," in weather1
+    assert "  gap_x = 32," in weather0
+    assert "  gap_y = 1062," in weather0
+    assert "  minimum_width = 300," in weather0
+    assert "  minimum_height = 106," in weather0
+    assert "  gap_x = 32," in weather1
+    assert "  gap_y = 942," in weather1
 
     # Also confirm live launch exports CONKY_UI_SCALE=2 to each Conky process.
     write_executable(
