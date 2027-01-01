@@ -924,11 +924,12 @@ return function(shared, repo_root)
     ['opus-5h'] = '', ['opus-weekly'] = '', ['claude-5h'] = '', ['claude-weekly'] = '',
   }
 
-  local function row_height(width) return width < 880 and 24 or 16 end
+  local band_min_width, list_row_height = 840, 24
+  -- A bar this many points past its pace mark turns caution.
+  local ahead_of_pace = 20
 
   -- Pro Gemini has both 5h and weekly pools: stack Gem/Other within each
-  -- duration column on a 24px row when both durations have multiple pools.
-  -- Free Gemini and single-row horizontal layouts stay on the 16px grid.
+  -- duration column when both durations have multiple pools.
   local function gemini_duration_columns(wins)
     local five, week = {}, {}
     for _, window in ipairs(wins or {}) do
@@ -943,16 +944,11 @@ return function(shared, repo_root)
     return {five, week}
   end
 
-  local function account_pitch(width, account, wins)
+  local function account_pitch(width, wins)
     if width < 560 then
-      return math.max(24, #wins * 16 + 4)
+      return math.max(list_row_height, #wins * 16 + 4)
     end
-    local rh = row_height(width)
-    if rh > 16 then return rh end
-    if provider_name(account) == 'gemini' and gemini_duration_columns(wins) then
-      return 24
-    end
-    return rh
+    return list_row_height
   end
 
   -- Most recent local 05:00 at or before `now`. Today for the bar split starts then.
@@ -1037,17 +1033,36 @@ return function(shared, repo_root)
     return best_used
   end
 
-  -- One quota window: label and countdown on the sides of a flat observed bar
-  -- with a derived-color tick at the expected on-pace position.
-  -- Fill already consumed at local 05:00 is muted; fill since then keeps the bar color.
+  local function window_color(account, window)
+    local used = window.used_percent or 0
+    if window_needs_refresh(account, window) then return ui.caution end
+    if used >= 100 then return ui.danger end
+    if provider_name(account) == 'backblaze' and used >= 80 then return ui.caution end
+    local pace = not account_is_stale(account) and calculate_window_pace(window, window_duration(window))
+    return pace and pace.delta > ahead_of_pace and ui.caution or ui.accent
+  end
+
+  -- Fill already consumed at local 05:00 is muted; fill since then keeps the
+  -- bar color. The tick marks the expected on-pace position.
+  local function draw_window_bar(cr, account, window, x, y, width, show_pace, history, thick)
+    local refresh = window_needs_refresh(account, window)
+    local color, fills, tick = window_color(account, window), {}, nil
+    if not refresh then
+      local prior = used_before_today(account, window, history)
+      fills[1] = {window.used_percent or 0, color}
+      if prior > 0 then fills[2] = {prior, ui.muted} end
+      local pace = show_pace and calculate_window_pace(window, window_duration(window))
+      if pace and pace.expected > 0 then tick = pace.expected end
+    end
+    ui.bar(cr, x, y, width, fills, tick, thick)
+  end
+
+  -- One quota window: label and countdown on the sides of a its bar.
   local function draw_window(cr, account, window, x, y, width, show_pace, tall, by, pitch, history, omit_prefix)
     local compact = by ~= nil
-    local size = compact and 9 or 11
+    local size = compact and 11 or 13
     local refresh = window_needs_refresh(account, window)
-    local raw_used = window.used_percent or 0
-    local used = shared.clamp(raw_used, 0, 100)
-    local is_backblaze = provider_name(account) == 'backblaze'
-    local is_caution = is_backblaze and not refresh and raw_used >= 80 and raw_used < 100
+    local color = window_color(account, window)
     local norm_label = normalized_window_label(window)
     local name = omit_prefix and '' or window.display_label
     if not omit_prefix and (not name or name == '') then
@@ -1060,8 +1075,6 @@ return function(shared, repo_root)
       end
     end
     local count = refresh and 'Refresh' or format_window_countdown(window)
-    local color = refresh and ui.caution or raw_used >= 100 and ui.danger or is_caution and ui.caution or ui.accent
-    local bar_h = 3
     local offset = math.max(0, math.floor(((pitch or 16) - 16) / 2))
     by = by or (y + 7 + offset)
     local text_y = compact and (by + 4) or (y + 12 + offset)
@@ -1075,36 +1088,13 @@ return function(shared, repo_root)
     local bw = math.max(10, bx2 - bx)
 
     if nw > 0 then
-      local label_color = raw_used >= 100 and ui.danger or is_caution and ui.caution or ui.muted
-      ui.text(cr, name, x, text_y, {size = size, mono = true, color = label_color})
+      ui.text(cr, name, x, text_y, {size = size, mono = true, color = color == ui.accent and ui.muted or color})
     end
     local count_color = refresh and ui.caution or ui.muted
     ui.text(cr, count, count_x, text_y, {size = size, mono = true, color = count_color})
 
-    ui.rect(cr, bx, by, bw, bar_h, ui.line, 0)
-    if not refresh and used > 0 then
-      local prior = used_before_today(account, window, history)
-      local prior_w = bw * prior / 100
-      local today_w = bw * (used - prior) / 100
-      if prior_w > 0 then
-        ui.rect(cr, bx, by, prior_w, bar_h, ui.muted, 0)
-      end
-      if today_w > 0 then
-        ui.rect(cr, bx + prior_w, by, today_w, bar_h, color, 0)
-      end
-    end
-    if show_pace and not refresh then
-      local pace = calculate_window_pace(window, window_duration(window))
-      if pace and pace.expected > 0 then
-        local px = math.floor(shared.clamp(bx + bw * pace.expected / 100, bx, bx + bw) + 0.5)
-        local is_above_bar = not refresh and used > 0 and pace.expected <= used
-        local alpha = is_above_bar and 1.0 or 0.7
-        ui.line_between(cr, px + 0.5, by - 1, px + 0.5, by + bar_h + 1, ui.derived, 1, alpha)
-      end
-    end
+    draw_window_bar(cr, account, window, bx, by, bw, show_pace, history)
   end
-
-  local standard_row_pitch = 16
 
   local function build_entries(accounts, pitch_width)
     local entries = {}
@@ -1113,7 +1103,7 @@ return function(shared, repo_root)
       entries[#entries + 1] = {
         account = account,
         windows = windows,
-        pitch = account_pitch(pitch_width, account, windows),
+        pitch = account_pitch(pitch_width, windows),
       }
       if provider_name(account) == 'gemini' then
         local opus_windows = get_gemini_opus_windows(account)
@@ -1121,7 +1111,7 @@ return function(shared, repo_root)
           entries[#entries + 1] = {
             account = account,
             windows = opus_windows,
-            pitch = account_pitch(pitch_width, account, opus_windows),
+            pitch = account_pitch(pitch_width, opus_windows),
             companion_mark = 'claude',
           }
         end
@@ -1152,166 +1142,59 @@ return function(shared, repo_root)
     return groups
   end
 
-  local function side_measure(side, groups)
-    local height, count, order_score = 0, 0, 0
-    for order, group in ipairs(groups) do
-      local slice = side[order]
-      if slice then
-        for index = slice.first, slice.last do
-          height = height + group.entries[index].pitch
-        end
-        count = count + slice.last - slice.first + 1
-        order_score = order_score + order
-      end
+  -- Largest providers first, each appended to the shortest column so far, so small
+  -- ones end up underneath.
+  local function plan_columns(groups, count)
+    local columns, ordered = {}, {}
+    for index = 1, math.min(count, #groups) do columns[index] = {rows = 0, groups = {}} end
+    for index, group in ipairs(groups) do ordered[index] = {group = group, index = index} end
+    table.sort(ordered, function(a, b)
+      if #a.group.rows ~= #b.group.rows then return #a.group.rows > #b.group.rows end
+      return a.index < b.index
+    end)
+    for _, entry in ipairs(ordered) do
+      local target = columns[1]
+      for _, column in ipairs(columns) do if column.rows < target.rows then target = column end end
+      target.groups[#target.groups + 1] = entry.group
+      -- A heading takes about as much height as one row.
+      target.rows = target.rows + #entry.group.rows + 1
     end
-    return height, count, order_score
+    return columns
   end
 
-  local function make_candidate(left, right, groups, height)
-    local left_height, left_count, left_order = side_measure(left, groups)
-    local right_height, right_count = side_measure(right, groups)
-    return {
-      left = left,
-      right = right,
-      left_height = left_height,
-      right_height = right_height,
-      left_count = left_count,
-      right_count = right_count,
-      overflow = math.max(0, left_height - height) + math.max(0, right_height - height),
-      imbalance = math.abs(left_height - right_height),
-      row_difference = math.abs(left_count - right_count),
-      left_is_taller = left_height >= right_height,
-      -- Prefer keeping earlier canonical providers in the left column so
-      -- equivalent assignments do not swap sides between refreshes.
-      order_score = left_order,
-    }
+  local function window_name(window)
+    local label = window_labels[normalized_window_label(window)]
+    if window.display_label and window.display_label ~= '' then return window.display_label end
+    if label and label ~= '' then return label end
+    return format_window_span(window_duration(window))
   end
 
-  local function candidate_is_better(candidate, best)
-    if not best then return true end
-    if candidate.overflow ~= best.overflow then return candidate.overflow < best.overflow end
-    if candidate.imbalance ~= best.imbalance then return candidate.imbalance < best.imbalance end
-    if candidate.row_difference ~= best.row_difference then
-      return candidate.row_difference < best.row_difference
-    end
-    if candidate.left_is_taller ~= best.left_is_taller then return candidate.left_is_taller end
-    if candidate.order_score ~= best.order_score then
-      return candidate.order_score < best.order_score
-    end
-    return false
-  end
-
-  -- A compact subset of providers stays ordered on each side. Enumerating the
-  -- small provider set is exact and avoids splitting a group unnecessarily.
-  local function best_whole_provider_columns(groups, height)
-    local best = nil
-    local combinations = 2 ^ #groups
-    for mask = 1, combinations - 2 do
-      -- The earliest canonical provider stays on the left. Mirror assignments
-      -- have identical height metrics, so this only fixes orientation.
-      if mask % 2 == 1 then
-        local left, right = {}, {}
-        for order = 1, #groups do
-          local bit = math.floor(mask / (2 ^ (order - 1))) % 2
-          local side = bit == 1 and left or right
-          side[order] = {first = 1, last = groups[order].count}
-        end
-        local candidate = make_candidate(left, right, groups, height)
-        if candidate_is_better(candidate, best) then best = candidate end
-      end
-    end
-    return best
-  end
-
-  local function dominant_group(groups)
-    local dominant = nil
+  -- With `split_lone`, a provider's only account lists its windows as rows, so each
+  -- gets a full-width bar.
+  local function band_groups(accounts, split_lone)
+    local groups = group_entries(build_entries(accounts, band_min_width))
     for _, group in ipairs(groups) do
-      if not dominant or group.height > dominant.height
-        or (group.height == dominant.height and group.count > dominant.count)
-        or (group.height == dominant.height and group.count == dominant.count
-          and group.order < dominant.order) then
-        dominant = group
-      end
-    end
-    return dominant
-  end
-
-  -- Split one dominant provider into two alphabetically ordered halves while
-  -- assigning the remaining whole groups around it.
-  local function best_split_provider_columns(groups, split_order, height)
-    local split_group = groups[split_order]
-    local other_count = #groups - 1
-    local assignments = 2 ^ other_count
-    local best = nil
-    for split_index = 1, split_group.count - 1 do
-      for assignment = 0, assignments - 1 do
-        local left, right = {}, {}
-        local bit_index = 0
-        for order, group in ipairs(groups) do
-          if order == split_order then
-            left[order] = {first = 1, last = split_index}
-            right[order] = {first = split_index + 1, last = group.count}
-          else
-            local bit = math.floor(assignment / (2 ^ bit_index)) % 2
-            bit_index = bit_index + 1
-            local side = bit == 1 and left or right
-            side[order] = {first = 1, last = group.count}
-          end
+      group.rows, group.heading = {}, {}
+      local lone = split_lone and #group.entries == 1 and #group.entries[1].windows > 1 and group.entries[1]
+      if lone then
+        for _, window in ipairs(lone.windows) do
+          group.rows[#group.rows + 1] = {name = window_name(window), account = lone.account, windows = {window}}
         end
-        -- Keep the earliest canonical provider on the left, even when the
-        -- dominant group being split sits later in the provider order.
-        if not left[1] then left, right = right, left end
-        local candidate = make_candidate(left, right, groups, height)
-        if candidate_is_better(candidate, best) then best = candidate end
+        group.caption = lone.account.label ~= 'default' and lone.account.label or nil
+        goto continue
       end
-    end
-    return best
-  end
-
-  local function entries_for_side(side, groups)
-    local entries = {}
-    for order, group in ipairs(groups) do
-      local slice = side[order]
-      if slice then
-        for index = slice.first, slice.last do
-          local entry = group.entries[index]
-          entries[#entries + 1] = {
-            account = entry.account,
-            windows = entry.windows,
-            pitch = entry.pitch,
-            companion_mark = entry.companion_mark,
-          }
-        end
+      local widest = {}
+      for _, entry in ipairs(group.entries) do
+        group.rows[#group.rows + 1] = {name = entry.account.label, account = entry.account,
+          windows = entry.windows, companion_mark = entry.companion_mark}
+        if #entry.windows > #widest then widest = entry.windows end
       end
+      for _, window in ipairs(widest) do group.heading[#group.heading + 1] = window_name(window) end
+      -- A lone account called "default" has no name worth the space.
+      if #group.rows == 1 and group.rows[1].name == 'default' then group.rows[1].name = '' end
+      ::continue::
     end
-    return entries
-  end
-
-  local function plan_columns(accounts, pitch_width, height)
-    local entries = build_entries(accounts, pitch_width)
-    if #entries == 0 then return {}, {} end
-    local groups = group_entries(entries)
-    if #entries == 1 then
-      return entries_for_side({[1] = {first = 1, last = 1}}, groups), {}
-    end
-
-    local best = best_whole_provider_columns(groups, height)
-    local total_height = 0
-    for _, group in ipairs(groups) do total_height = total_height + group.height end
-
-    local split_needed = #groups == 1 and groups[1].count >= 2
-    if best then
-      if total_height <= 2 * height and best.overflow > 0 then split_needed = true end
-      if best.imbalance > 2 * standard_row_pitch then split_needed = true end
-    end
-
-    if split_needed then
-      local dominant = dominant_group(groups)
-      local split = best_split_provider_columns(groups, dominant.order, height)
-      if candidate_is_better(split, best) then best = split end
-    end
-
-    return entries_for_side(best.left, groups), entries_for_side(best.right, groups)
+    return groups
   end
 
   -- Pace text baseline for a provider group. The logo is centered 4px above it,
@@ -1319,6 +1202,233 @@ return function(shared, repo_root)
   -- boundary between the two middle rows.
   local function group_mark_baseline(top, bottom)
     return (top + bottom) / 2 + 4
+  end
+
+  -- A window's first tenth is too short to say how fast it is being used.
+  local outlook_from = 10
+
+  -- What needs attention first in a provider's rows: an account that is out, else
+  -- the one that runs out soonest before its reset at its average rate so far.
+  local function provider_outlook(rows)
+    local back, out, measured
+    for _, row in ipairs(rows) do
+      local blocked, blocked_window
+      for _, window in ipairs(account_is_stale(row.account) and {} or row.windows) do
+        local used, remaining = window.used_percent or 0, seconds_until_reset(window)
+        local pace = calculate_window_pace(window, window_duration(window))
+        if used >= 100 and remaining > 0 then
+          -- An account is back once its last exhausted window resets.
+          if not blocked or remaining > blocked then blocked, blocked_window = remaining, window end
+        elseif pace and pace.expected >= outlook_from then
+          measured = true
+          if used > 0 then
+            local left = window_duration(window) * pace.expected / 100 * (100 / used - 1)
+            if left < remaining and (not out or left < out.seconds) then
+              out = {name = row.name, seconds = left, color = window_color(row.account, window)}
+            end
+          end
+        end
+      end
+      if blocked and (not back or blocked < back.seconds) then
+        back = {name = row.name, seconds = blocked, color = window_color(row.account, blocked_window)}
+      end
+    end
+    local worst = back or out
+    if not worst then return measured and {text = 'lasts to reset', color = ui.muted} or nil end
+    local text = back and ' back in ' .. format_reset(back.seconds) or ' out in '
+    if not back then
+      -- An estimate within a day is no better than its nearest hour.
+      local hours = math.floor(out.seconds / 3600 + 0.5)
+      text = text .. (hours >= 1 and hours < 24 and hours .. 'h' or format_reset(math.max(60, out.seconds)))
+    end
+    return {name = worst.name, text = text,
+      color = worst.color == ui.accent and ui.muted or worst.color}
+  end
+
+  -- `stacked` has two columns of providers, each with a label left of its rows.
+  -- `columns` has up to four, each with a heading over its rows. In both, a line above
+  -- the rows names their windows. overlay_layout.py sizes the band from these numbers.
+  local band_layout = (os.getenv('RATE_LIMIT_PANEL_LAYOUT') or ''):lower() == 'columns'
+    and {columns = 4, min_width = 250, gap = 36, heading = 60, windows_y = 52, group_gap = 14,
+      pitch = 30, min_pitch = 24, names = 0.3, label_above = true}
+    or {columns = 2, min_width = 0, gap = 40, heading = 16, windows_y = 10, group_gap = 10,
+      pitch = 28, min_pitch = 20, names = 0.2}
+  local label_max_width, group_min_height = 124, 60
+  local row_content, bar_height = 16, 10
+  local cell_gap, countdown_gap = 16, 7
+
+  local function draw_band_row(cr, accounts, row, x, y, width, name_width, history)
+    local account = row.account
+    local color = account_has_filled_bar(account, row.windows) and ui.danger or ui.ink
+    for _, window in ipairs(row.windows) do
+      if color == ui.ink and window_color(account, window) == ui.caution then color = ui.caution end
+    end
+    local resets = account.resets_available or 0
+    local marks = not row.companion_mark and resets > 0 and string.rep("'", resets) or ''
+    local reserved = ui.width(cr, marks, 14) + (row.companion_mark and 16 or 0)
+    local right = x + ui.text(cr, row.name, x, y + 13,
+      {size = 14, bold = 'medium', color = color, width = name_width - reserved})
+    ui.text(cr, marks, right, y + 13, {size = 14, color = color})
+    if row.companion_mark then ui.mark(cr, row.companion_mark, right + 9, y + 8, 11, color) end
+    local left, count = x + name_width + (name_width > 0 and 12 or 0), #row.windows
+    if count == 0 then
+      ui.text(cr, 'Retrying: ' .. (account.error ~= '' and account.error or 'No usable windows'),
+        left, y + 13, {size = 13, color = ui.danger, width = x + width - left})
+      return
+    end
+    local cell = (x + width - left - (count - 1) * cell_gap) / count
+    local reserve = ui.width(cr, '00d 00h', 15, true) + countdown_gap
+    -- Bars too short to read give their countdowns' space back.
+    local bar_width = cell - reserve >= 30 and cell - reserve or cell
+    for index, window in ipairs(row.windows) do
+      local cx = left + (index - 1) * (cell + cell_gap)
+      local refresh = window_needs_refresh(account, window)
+      local countdown = refresh and 'Refresh' or format_window_countdown(window)
+      local tone = window_color(account, window)
+      if bar_width < cell then
+        ui.text(cr, countdown, cx + cell, y + 13,
+          {size = 15, mono = true, color = tone == ui.accent and ui.muted or tone, align = 'right'})
+      end
+      draw_window_bar(cr, account, window, cx, y + 3, bar_width, account_shows_pace(accounts, account),
+        history, bar_height)
+    end
+  end
+
+  -- A provider's pace delta over its name and outlook, and the width they need.
+  local function band_label(cr, accounts, group)
+    local delta = calculate_provider_average_pace(accounts, group.provider)
+    local label = {delta = delta and string.format('%+.0f%%', delta) or '—',
+      name = provider_labels[group.provider] or group.provider, outlook = provider_outlook(group.rows)}
+    label.width = math.max(ui.width(cr, label.delta, 34, true, true), ui.width(cr, label.name, 16, false, true))
+    if label.outlook then
+      -- A long account name shortens before the time it is about.
+      local name, text = label.outlook.name or '', label.outlook.text
+      if name == '' then text = text:gsub('^ ', '') end
+      local room = label_max_width - ui.width(cr, text, 14, true)
+      if name ~= '' and ui.width(cr, name, 14, true) > room then name = shared.truncate_title(cr, name, room) end
+      label.text = name .. text
+      label.width = math.max(label.width, ui.width(cr, label.text, 14, true))
+    end
+    label.width = math.min(label.width, label_max_width)
+    return label
+  end
+
+  local function draw_band_label(cr, label, x, y)
+    ui.text(cr, label.delta, x, y + 25, {size = 34, mono = true, bold = true})
+    ui.text(cr, label.name, x, y + 42, {size = 16, bold = true, width = label_max_width})
+    if label.text then ui.text(cr, label.text, x, y + 57, {size = 14, mono = true, color = label.outlook.color}) end
+  end
+
+  -- The same facts on one line over the rows: delta and name, then the outlook.
+  local function draw_band_heading(cr, accounts, group, x, y, width)
+    local name = provider_labels[group.provider] or group.provider
+    local delta, left = calculate_provider_average_pace(accounts, group.provider), x
+    if delta then
+      left = left + ui.text(cr, string.format('%+.0f%%', delta), x, y + 26, {size = 34, mono = true, bold = true}) + 6
+    end
+    left = left + ui.text(cr, name, left, y + 26, {size = delta and 18 or 24, mono = true,
+      bold = not delta, color = delta and ui.muted or ui.ink}) + 10
+    local outlook = provider_outlook(group.rows)
+    if outlook then
+      -- A long account name shortens before the time it is about.
+      local who, room = outlook.name or '', x + width - left - ui.width(cr, outlook.text, 16, true)
+      if who ~= '' and ui.width(cr, who, 16, true) > room then who = shared.truncate_title(cr, who, room) end
+      ui.text(cr, who .. outlook.text, x + width, y + 26, {size = 16, mono = true, color = outlook.color, align = 'right'})
+    end
+    if group.caption then
+      ui.text(cr, group.caption, x, y + band_layout.windows_y, {size = 14, mono = true, color = ui.muted, width = width})
+    end
+  end
+
+  -- Positions for a column's rows, split into pages no taller than `limit`. Each
+  -- provider takes at least its label's height on every page it appears on.
+  local function place_rows(column, pitch, spread, limit)
+    local heading_height, group_gap = band_layout.heading, band_layout.group_gap
+    local page = {height = 0}
+    local pages, top, count, previous = {page}, 0, 0, nil
+    for _, group in ipairs(column.groups) do
+      for _, row in ipairs(group.rows) do
+        if group ~= previous then
+          if previous then top = top + math.max(group_min_height, heading_height + count * pitch) + group_gap + spread end
+          count = 0
+        end
+        local bottom = top + math.max(group_min_height, heading_height + count * pitch + row_content)
+        if bottom > limit and #page > 0 then
+          page = {height = 0}
+          pages[#pages + 1] = page
+          top, count = 0, 0
+          bottom = math.max(group_min_height, heading_height + row_content)
+        end
+        page[#page + 1] = {group = group, row = row, top = count == 0 and top or nil,
+          y = top + heading_height + count * pitch}
+        page.height = bottom
+        count, previous = count + 1, group
+      end
+    end
+    return pages
+  end
+
+  -- Wide layout: columns of providers that start level and, when stacked ones are
+  -- close in height, end level too. Fewer providers than columns share the whole width.
+  local function draw_band(cr, accounts, width, height, history)
+    local gap, above = band_layout.gap, band_layout.label_above
+    local count = math.min(band_layout.columns, math.floor((width + gap) / (band_layout.min_width + gap)))
+    local columns = plan_columns(band_groups(accounts, above), count)
+    local column_width = (width - (#columns - 1) * gap) / #columns
+    local pitch, tallest = band_layout.pitch + 1, math.huge
+    while tallest > height and pitch > band_layout.min_pitch do
+      pitch, tallest = pitch - 1, 0
+      for _, column in ipairs(columns) do
+        column.height = place_rows(column, pitch, 0, math.huge)[1].height
+        tallest = math.max(tallest, column.height)
+      end
+    end
+    local origin = math.max(0, height - tallest)
+    local label_width = 0
+    for _, column in ipairs(above and {} or columns) do
+      for _, group in ipairs(column.groups) do
+        group.label = band_label(cr, accounts, group)
+        label_width = math.max(label_width, group.label.width)
+      end
+    end
+    if not above then label_width = label_width + 20 end
+    for index, column in ipairs(columns) do
+      local x = (index - 1) * (column_width + gap)
+      local spread = math.min(20, math.max(0, math.min(tallest, height) - column.height) / math.max(1, #column.groups - 1))
+      local name_width, total, before = 0, 0, 0
+      for _, group in ipairs(column.groups) do
+        total = total + #group.rows
+        for _, row in ipairs(group.rows) do
+          name_width = math.max(name_width, ui.width(cr, row.name, 14, false, 'medium') + (row.companion_mark and 16
+            or ui.width(cr, string.rep("'", row.account.resets_available or 0), 14)))
+        end
+      end
+      name_width = math.min(name_width, column_width * band_layout.names)
+      local fits = column.height <= height
+      local pages = place_rows(column, pitch, fits and spread or 0, fits and math.huge or height - 16)
+      local shown = math.floor(os.time() / 30) % #pages + 1
+      for position = 1, shown - 1 do before = before + #pages[position] end
+      local rows_x, rows_width = x + label_width, column_width - label_width
+      for _, entry in ipairs(pages[shown]) do
+        local group, row = entry.group, entry.row
+        local names = #group.rows == 1 and row.name == '' and 0 or name_width
+        if entry.top then
+          local top = math.floor(origin + entry.top + 0.5)
+          if above then draw_band_heading(cr, accounts, group, x, top, column_width)
+          else draw_band_label(cr, group.label, x, top) end
+          local left = rows_x + names + (names > 0 and 12 or 0)
+          local step = (rows_x + rows_width - left + cell_gap) / math.max(1, #group.heading)
+          for cell, name in ipairs(group.heading) do
+            ui.text(cr, name, left + (cell - 1) * step, top + band_layout.windows_y,
+              {size = 14, mono = true, color = ui.muted, width = step - cell_gap})
+          end
+        end
+        draw_band_row(cr, accounts, row, rows_x, math.floor(origin + entry.y + 0.5), rows_width, names, history)
+      end
+      if #pages > 1 then
+        ui.footer(cr, string.format('%d–%d of %d', before + 1, before + #pages[shown], total), x + column_width, height)
+      end
+    end
   end
 
   local function draw()
@@ -1330,8 +1440,7 @@ return function(shared, repo_root)
         ui.callout(cr, 'Unavailable', usage.error or 'Waiting for usage data', 0, 0, width, 'danger')
         return
       end
-      local is_two_col = width >= 1200
-      local col_w = is_two_col and math.floor(width / 2) or width
+      if width >= band_min_width then draw_band(cr, accounts, width, height, history); return end
       -- One apostrophe per banked reset, drawn immediately after that name.
       -- Zero and unknown counts add none. The name area is the widest of those
       -- name-plus-apostrophe spans, so a gap every row would share is closed
@@ -1345,7 +1454,7 @@ return function(shared, repo_root)
         return ''
       end
       local function span_width(value, bold)
-        return ui.width(cr, value, 13.5, false, bold)
+        return ui.width(cr, value, 14, false, bold)
       end
       local function companion_suffix_width(entry)
         if not entry.companion_mark then return 0 end
@@ -1365,12 +1474,9 @@ return function(shared, repo_root)
         end
         return limit
       end
-      local pitch_width = is_two_col and math.max(880, col_w) or width
-
       local function draw_column(column, col_x, col_width, top)
         if #column == 0 then return end
-        local narrow = not is_two_col and col_width < 880
-        local stacked = narrow and col_width < 560
+        local stacked = col_width < 560
         local provider_width = col_width < 760 and 56 or 64
         local name_limit = column_name_limit(column)
         local name_width = name_limit + name_gap
@@ -1396,27 +1502,27 @@ return function(shared, repo_root)
           local marks_width = marks_text ~= '' and span_width(marks_text, nil) or 0
           local suffix_width = companion_suffix_width(entry)
           local name_advance = ui.text(cr, account.label, name_x, name_baseline,
-            {size = 13.5, color = name_color, width = math.max(0, name_limit - marks_width - suffix_width)})
+            {size = 14, color = name_color, width = math.max(0, name_limit - marks_width - suffix_width)})
           local cursor_x = name_x + name_advance
           if marks_text ~= '' then
             cursor_x = cursor_x + ui.text(cr, marks_text, cursor_x, name_baseline,
-              {size = 13.5, color = name_color})
+              {size = 14, color = name_color})
           end
           if entry.companion_mark then
             cursor_x = cursor_x + ui.text(cr, ' (', cursor_x, name_baseline,
-              {size = 13.5, color = name_color})
+              {size = 14, color = name_color})
             ui.mark(cr, entry.companion_mark, cursor_x + claude_mark_pad + claude_mark_size / 2,
               name_baseline - 4, claude_mark_size, name_color)
             cursor_x = cursor_x + claude_mark_pad + claude_mark_size + claude_mark_pad
             ui.text(cr, ')', cursor_x, name_baseline,
-              {size = 13.5, color = name_color})
+              {size = 14, color = name_color})
           end
           local x = col_x + provider_width + name_width
           local bar_area = col_width - (provider_width + name_width)
           local omit_prefix = entry.companion_mark ~= nil
           if #wins == 0 then
             ui.text(cr, 'Retrying: ' .. (account.error ~= '' and account.error or 'No usable windows'),
-              x, name_baseline, {size = 12, color = ui.danger, width = bar_area - 8})
+              x, name_baseline, {size = 13, color = ui.danger, width = bar_area - 8})
           else
             local columns = provider_name(account) == 'gemini' and gemini_duration_columns(wins)
             local show_pace = account_shows_pace(accounts, account)
@@ -1454,12 +1560,12 @@ return function(shared, repo_root)
           local baseline = group_mark_baseline(group.top, group.bottom)
           local delta = calculate_provider_average_pace(accounts, group.provider)
           local delta_width = ui.text(cr, delta and string.format('%+.0f%%', delta) or '—',
-            col_x + provider_width - 6, baseline, {size = 11, mono = true, color = ui.derived, align = 'right'})
+            col_x + provider_width - 6, baseline, {size = 13, mono = true, color = ui.derived, align = 'right'})
           local pkey = provider_name({provider = group.provider})
           local mark_drawn = ui.mark(cr, pkey, col_x + 12, baseline - 4, 12, ui.ink)
           if not mark_drawn then
             ui.text(cr, provider_labels[group.provider] or group.provider, col_x + 6, baseline,
-              {size = 13.5, color = ui.muted, width = provider_width - delta_width - 12})
+              {size = 14, color = ui.muted, width = provider_width - delta_width - 12})
           end
         end
         -- One horizontal rule between provider sections. A column with a single provider has none.
@@ -1469,50 +1575,18 @@ return function(shared, repo_root)
         end
       end
 
-      local function draw_fitted_column(column, col_x, col_width)
-        if #column == 0 then return end
-        local pitches = {}
-        for _, entry in ipairs(column) do pitches[#pitches + 1] = entry.pitch end
-        local page_first, page_last, page = ui.pack(pitches, height, 0)
-        local visible = {}
-        for index = page_first, page_last do visible[#visible + 1] = column[index] end
-        local used = 0
-        for _, entry in ipairs(visible) do used = used + entry.pitch end
-        local available = height - (page ~= '' and 16 or 0)
-        local spare = math.max(0, available - used)
-        local count = #visible
-        -- Distribute whole pixels across the visible rows so both columns
-        -- fill their allocation even when profiles change between frames.
-        for row, entry in ipairs(visible) do
-          entry.pitch = entry.pitch + math.floor(spare * row / count)
-            - math.floor(spare * (row - 1) / count)
-        end
-        draw_column(visible, col_x, col_width)
-        ui.footer(cr, page, col_x + col_width, height)
+      local entries = build_entries(accounts, width)
+      local pitches = {}
+      for _, entry in ipairs(entries) do pitches[#pitches + 1] = entry.pitch end
+      local first, last, page = ui.pack(pitches, height, 0)
+      local visible, used = {}, 0
+      for index = first, last do
+        visible[#visible + 1] = entries[index]
+        used = used + entries[index].pitch
       end
-
-      if is_two_col then
-        local left, right = plan_columns(accounts, pitch_width, height)
-        draw_fitted_column(left, 0, col_w)
-        draw_fitted_column(right, col_w, width - col_w)
-      else
-        local entries = build_entries(accounts, pitch_width)
-        local pitches = {}
-        for _, entry in ipairs(entries) do pitches[#pitches + 1] = entry.pitch end
-        local first, last, page = ui.pack(pitches, height, 0)
-        local visible = {}
-        for index = first, last do visible[#visible + 1] = entries[index] end
-        -- Keep compact narrow rows at the bottom of their allocated region.
-        -- The surrounding overlays retain their existing space and positions.
-        local top = 0
-        if width < 880 and page == '' then
-          local used = 0
-          for _, entry in ipairs(visible) do used = used + entry.pitch end
-          top = math.max(0, height - used)
-        end
-        draw_column(visible, 0, width, top)
-        ui.footer(cr, page, width, height)
-      end
+      -- Keep the rows at the bottom of their allocated region.
+      draw_column(visible, 0, width, page == '' and math.max(0, height - used) or 0)
+      ui.footer(cr, page, width, height)
     end)
   end
 
@@ -1523,7 +1597,7 @@ return function(shared, repo_root)
   end
 
   return {draw = draw, height_spacer = height_spacer,
-    _test = {read_ai_usage = read_ai_usage, sort_accounts = sort_accounts,
+    _test = {provider_outlook = provider_outlook, read_ai_usage = read_ai_usage, sort_accounts = sort_accounts,
              account_is_stale = account_is_stale,
              account_has_filled_bar = account_has_filled_bar,
              account_has_caution_bar = account_has_caution_bar,

@@ -57,6 +57,7 @@ ui.draw = function(callback)
   ui.refresh_theme()
   callback({}, width, height)
 end
+shared.truncate_title = function(_, value) return value end
 ui.width = function(_, value, size) return #tostring(value) * (size or 13.5) * 0.6 end
 ui.mark = function() return true end
 ui.line_between = function() end
@@ -74,35 +75,29 @@ end
 ui.rect = function(_, x, y, w, h, color)
   assert(x >= 0 and x + w <= width + 0.001 and y >= 0 and y + h <= height + 0.001, 'all shapes fit')
   if color == ui.raised then frame.selected = frame.selected + 1 end
-  if color == ui.line and h == 3 then
+  if color == ui.line and (h == 4 or h == 10) then
     frame.bars[current] = frame.bars[current] or {}
     table.insert(frame.bars[current], {x=x, y=y, w=w})
   end
 end
 for _, theme in ipairs({'dark', 'light'}) do
   files['desktop-theme'] = theme
-  for _, panel_width in ipairs({368, 608, 880, 1200, 1248, 1600}) do
-    width, height = panel_width, panel_width >= 1200 and 112 or 300
+  for _, panel_width in ipairs({368, 608, 800, 880, 1176, 1816}) do
+    width, height = panel_width, panel_width >= 840 and 240 or 300
     frame = {icons={}, names={}, bars={}, texts={}, selected=0}
     renderer.draw()
     assert(ui.theme == theme, 'exercise both real palettes')
-    assert(frame.texts['Incl'], 'Cursor included pool renders with shortened Incl label')
+    assert(frame.texts['Incl'] or frame.texts['API  Incl'], 'Cursor included pool renders with shortened Incl label')
     assert(not frame.texts['Included'], 'Cursor included pool must not render with full Included label')
     assert(#frame.icons == 0, 'availability icons are retired')
     assert(frame.selected == 0, 'rotation selection does not highlight a row')
-    local two_col = panel_width >= 1200
-    local col_w = two_col and math.floor(panel_width / 2) or panel_width
-    local provider_width = col_w < 760 and 56 or 64
-    for label, name in pairs(frame.names) do
-      local col_x = (two_col and name.x >= panel_width / 2) and math.floor(panel_width / 2) or 0
-      assert(name.x == col_x + provider_width,
-        'account names must sit flush after the provider gutter: ' .. label)
-      local expected_width = ui.width(nil, 'unknown', 13.5)
-      if two_col and name.x >= panel_width / 2 then
-        expected_width = ui.width(nil, 'cursor', 13.5)
+    if panel_width < 840 then
+      for label, name in pairs(frame.names) do
+        assert(name.x == (panel_width < 760 and 56 or 64),
+          'account names must sit flush after the provider gutter: ' .. label)
+        assert(math.abs(name.width - ui.width(nil, 'unknown', 14)) < 0.001,
+          'the column closes the gap its own rows share')
       end
-      assert(math.abs(name.width - expected_width) < 0.001,
-        'each column closes the gap its own rows share')
     end
     for _, label in ipairs({'dual', 'second', 'third', 'unknown', 'cursor', 'stale'}) do
       assert(frame.names[label], 'every managed row must be drawn once: ' .. label)
@@ -162,8 +157,8 @@ assert(frame.bars.dual[1].x == frame.bars.second[1].x and frame.bars.second[1].x
   'apostrophes do not move the shared bar origin')
 assert(frame.names.dual.x == frame.names.second.x and frame.names.second.x == frame.names.third.x,
   'names stay flush when apostrophes are shown')
-local unit = ui.width(nil, "'", 13.5)
-local longest = ui.width(nil, 'unknown', 13.5)
+local unit = ui.width(nil, "'", 14)
+local longest = ui.width(nil, 'unknown', 14)
 assert(math.abs(frame.names.dual.width - (longest - 2 * unit)) < 0.001,
   'the name keeps the width left after its own apostrophes')
 assert(math.abs(frame.bars.dual[1].x - (frame.names.second.x + longest + 4)) < 0.001,

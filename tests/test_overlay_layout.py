@@ -7,7 +7,7 @@ import overlay_layout
 
 @pytest.mark.parametrize("size", [(1280, 720), (1366, 768), (1920, 1080), (2560, 1440)])
 @pytest.mark.parametrize("minecraft", [False, True])
-@pytest.mark.parametrize("github", [False, True])
+@pytest.mark.parametrize("github", ["off", "vertical", "horizontal"])
 @pytest.mark.parametrize("count", [0, 1, 30, 150])
 @pytest.mark.parametrize("git,sessions", [(True, True), (True, False), (False, True)])
 def test_planned_windows_fit_without_overlap_under_changing_record_counts(size, minecraft, github, count, git, sessions):
@@ -15,7 +15,7 @@ def test_planned_windows_fit_without_overlap_under_changing_record_counts(size, 
     counts = dict.fromkeys(("cards", "accounts", "repos", "sessions", "providers"), count)
     windows = overlay_layout.plan(width, height, 40, counts, {
         "MINECRAFT_OVERLAY_ENABLED": str(int(minecraft)),
-        "GITHUB_OVERLAY_ENABLED": str(int(github)),
+        "GITHUB_OVERLAY_ENABLED": str(int(github != "off")), "GITHUB_CALENDAR": github,
         "GIT_OVERLAY_ENABLED": str(int(git)),
         "SESSIONS_OVERLAY_ENABLED": str(int(sessions)),
     })
@@ -25,10 +25,10 @@ def test_planned_windows_fit_without_overlap_under_changing_record_counts(size, 
         windows.pop("git")
     if not minecraft:
         windows.pop("minecraft")
-    if not github:
+    if github == "off":
         windows.pop("github")
     for name, (x, y, w, h) in windows.items():
-        assert w >= (120 if name in {"thermometer", "weather"} else 240) and h >= 100, name
+        assert w >= (82 if name == "github" else 240) and h >= 20, name
         assert 0 <= x <= width - w, name
         assert 0 <= y <= height - h, name
     for (name_a, a), (name_b, b) in itertools.combinations(windows.items(), 2):
@@ -36,80 +36,65 @@ def test_planned_windows_fit_without_overlap_under_changing_record_counts(size, 
                 or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1]), (name_a, name_b)
 
 
-@pytest.mark.parametrize("size", [(1920, 1080), (1920, 1200), (2560, 1440)])
-@pytest.mark.parametrize("accounts", [0, 1, 4, 8, 9, 12, 13, 15, 30, 150])
-def test_wide_rate_limit_band_stays_aligned_when_profiles_change(size, accounts):
+@pytest.mark.parametrize("size", [(1440, 900), (1920, 1080), (1920, 1200), (2560, 1440)])
+@pytest.mark.parametrize("accounts", [0, 1, 13, 150])
+@pytest.mark.parametrize("minecraft", [False, True])
+def test_bottom_row_shares_its_edges_when_profiles_change(size, accounts, minecraft):
     width, height = size
-    env = {"MINECRAFT_OVERLAY_ENABLED": "0"}
-    base = overlay_layout.plan(width, height, 40, {"accounts": 13}, env)
-    changed = overlay_layout.plan(width, height, 40, {"accounts": accounts, "gemini_pro": 3}, env)
-    assert changed == base
-    quota = changed["rate-limit-panel"]
-    assert quota[3] == 112
-    assert quota[1] + quota[3] == height - 8
-    assert changed["billing"][1] + 8 == quota[1]
-    # Match the compact row itself, not just a bottom-aligned larger window.
-    assert changed["weather"][1] == quota[1]
-    assert changed["weather"][3] == quota[3]
+    env = {"MINECRAFT_OVERLAY_ENABLED": str(int(minecraft))}
+    windows = overlay_layout.plan(width, height, 40, {"accounts": accounts}, env)
+    assert windows == overlay_layout.plan(width, height, 40, {"accounts": 13}, env)
+    margin = 32 if width >= 1600 else 8
+    quota, billing, linear = windows["rate-limit-panel"], windows["billing"], windows["linear"]
+    assert quota[3] == billing[3] == overlay_layout.BAND_HEIGHT
+    assert quota[1] == billing[1] == height - margin - overlay_layout.BAND_HEIGHT
+    assert (quota[0], quota[2]) == (linear[0], linear[2])
+    assert quota[0] == width - quota[0] - quota[2], "the quota band is centered"
+    assert billing[0] + billing[2] == width - margin
+    last = windows["minecraft" if minecraft else "weather"]
+    assert last[1] + last[3] == height - margin
+    assert windows["thermometer"][1] == quota[1], "the left stack fills the band"
+    strip = windows["github"]
+    assert strip[0] + strip[2] == width - margin and strip[1] + strip[3] <= billing[1] - 16
 
 
-def test_rate_limit_panel_is_centered_in_center_column_and_is_narrower():
-    windows = overlay_layout.plan(1600, 1080, 40, {"accounts": 8}, {})
-    linear = windows["linear"]
-    quota = windows["rate-limit-panel"]
-    assert quota[0] == linear[0] + (linear[2] - quota[2]) // 2
-    assert quota[2] == linear[2] - 240
+@pytest.mark.parametrize("size", [(1280, 720), (1366, 768), (1920, 1080), (2560, 1440)])
+@pytest.mark.parametrize("minecraft", ["0", "1"])
+@pytest.mark.parametrize("rows", [[4, 3, 2, 1], [18, 7]])
+def test_calendar_direction_also_picks_the_left_stack(size, minecraft, rows):
+    def plan(calendar):
+        return overlay_layout.plan(*size, 40, {"quota_rows": rows},
+                                   {"GITHUB_CALENDAR": calendar, "MINECRAFT_OVERLAY_ENABLED": minecraft})
+    vertical, horizontal = plan(""), plan("horizontal")
+    assert vertical == plan("vertical"), "vertical is the default"
+    assert vertical["github"][3] > vertical["github"][2] and horizontal["github"][2] > horizontal["github"][3]
+    assert vertical["thermometer"][1] == vertical["billing"][1], "a vertical calendar leaves the left stack in the band"
+    assert horizontal["thermometer"][1] == horizontal["github"][1], "a horizontal one lifts it to the same top"
+    assert horizontal["weather"][3] == vertical["weather"][3] + 100, "stacked charts get the extra height"
+    assert horizontal["weather"][3] >= 178
 
 
-def test_narrow_rate_limit_panel_uses_center_width_without_moving_other_panels():
-    windows = overlay_layout.plan(1280, 1024, 8, {"accounts": 15}, {
-        "GITHUB_OVERLAY_ENABLED": "0",
-        "MINECRAFT_OVERLAY_ENABLED": "0",
-    })
-    quota = windows.pop("rate-limit-panel")
-    assert quota == [280, 484, 608, 532]
-    assert quota[1] + quota[3] == 1016
-    assert windows == {
-        "linear": [280, 8, 608, 464],
-        "github": [280, 344, 608, 128],
-        "git": [8, 8, 260, 860],
-        "sessions": [8, 768, 260, 100],
-        "minecraft": [8, 916, 260, 100],
-        "resource-monitor": [912, 8, 360, 176],
-        "billing": [1012, 896, 260, 128],
-        "weather": [136, 904, 132, 112],
-        "thermometer": [8, 892, 120, 124],
-    }
-
-
-def test_billing_is_pinned_to_bottom_right_and_leaves_gutter_for_rate_limit_panel():
-    windows = overlay_layout.plan(1920, 1080, 40, {"accounts": 15}, {})
-    billing = windows["billing"]
-    quota = windows["rate-limit-panel"]
-    assert billing[0] + billing[2] == 1920 - 8
-    assert billing[1] + billing[3] - 8 == quota[1] + quota[3]
-    assert billing[2] == 316
-    assert billing[0] - (quota[0] + quota[2]) == 12
-    assert billing[3] == 128
+def test_narrow_quota_list_grows_with_its_accounts_without_moving_the_rails():
+    env = {"GITHUB_OVERLAY_ENABLED": "0", "MINECRAFT_OVERLAY_ENABLED": "0"}
+    few = overlay_layout.plan(1280, 1024, 8, {"accounts": 5}, env)
+    many = overlay_layout.plan(1280, 1024, 8, {"accounts": 15}, env)
+    assert few["rate-limit-panel"][3] == 5 * 24
+    assert many["rate-limit-panel"] == [292, 1016 - 15 * 24, 696, 15 * 24]
+    for name in set(few) - {"rate-limit-panel", "linear", "github"}:
+        assert few[name] == many[name], name
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (1366, 768), (1920, 1080), (2560, 1440)])
 @pytest.mark.parametrize("minecraft", [False, True])
-def test_thermometer_and_personal_metrics_sit_between_left_edge_and_rate_limit_panel(size, minecraft):
+def test_weather_and_personal_metrics_stack_in_the_left_rail(size, minecraft):
     width, height = size
     windows = overlay_layout.plan(width, height, 40, {"accounts": 150}, {
         "MINECRAFT_OVERLAY_ENABLED": str(int(minecraft)),
     })
-    thermometer = windows["thermometer"]
-    weather = windows["weather"]
-    quota = windows["rate-limit-panel"]
-    assert thermometer[0] == 8
-    assert thermometer[2:] == [120, 124]
-    assert thermometer[1] + thermometer[3] == height - 8 - (124 if minecraft else 0)
-    assert weather[0] == thermometer[0] + thermometer[2] + 8
-    assert weather[1] + weather[3] == thermometer[1] + thermometer[3]
-    assert weather[3] == 112
-    assert weather[0] + weather[2] + 12 <= quota[0]
+    thermometer, weather = windows["thermometer"], windows["weather"]
+    assert thermometer[0] == weather[0] and thermometer[2] == weather[2]
+    assert thermometer[1] + thermometer[3] + 8 == weather[1]
+    assert weather[0] + weather[2] + 24 <= windows["rate-limit-panel"][0]
 
 
 def test_explicit_position_overrides_keep_their_original_edge_semantics():
@@ -141,7 +126,7 @@ def test_cache_counts_follow_linear_urgency_filter_and_keep_empty_account_rows(t
     assert counts["sessions"] == 0
 
 
-def test_cache_counts_includes_gemini_companion_opus_rows_without_altering_wide_band(tmp_path):
+def test_cache_counts_includes_gemini_companion_opus_rows_and_widen_the_band(tmp_path):
     (tmp_path / "gemini-usage-render.tsv").write_text(
         "\n".join([
             "meta\tok\t1\taccountColumns\tlabel,planType,isSelected,ok,error,staleCache\tbarColumns\taccount,planType,isSelected,window,usedPercent,remainingPercent,resetsAt,resetAtEpoch,resetAfterSeconds,windowSeconds",
@@ -167,7 +152,17 @@ def test_cache_counts_includes_gemini_companion_opus_rows_without_altering_wide_
     assert narrow["rate-limit-panel"][3] > narrow_no_companion["rate-limit-panel"][3]
 
     wide = overlay_layout.plan(1920, 1080, 40, counts, {"MINECRAFT_OVERLAY_ENABLED": "0"})
-    assert wide["rate-limit-panel"][3] == 112
+    assert wide["rate-limit-panel"][3] == overlay_layout.BAND_HEIGHT, "five rows fit the shared band"
+    for rows, height in (([8, 2], 176), ([6, 4, 2, 1], 206), ([18, 7], 240)):
+        crowded = overlay_layout.plan(1920, 1080, 40, {"quota_rows": rows}, {"MINECRAFT_OVERLAY_ENABLED": "0"})
+        quota, billing = crowded["rate-limit-panel"], crowded["billing"]
+        assert quota[3] == billing[3] == height, "the whole band rises by what the quota rows need"
+        assert quota[1] == billing[1] == 1080 - 32 - height
+        assert crowded["thermometer"][1] == quota[1], "the left stack rises with it"
+    env = {"MINECRAFT_OVERLAY_ENABLED": "0", "RATE_LIMIT_PANEL_LAYOUT": "columns"}
+    for rows, height in (([4, 3, 2, 1], 166), ([6, 4, 2, 1], 196), ([4, 4, 4, 4, 1], 240), ([18, 7], 240)):
+        crowded = overlay_layout.plan(1920, 1080, 40, {"quota_rows": rows}, env)
+        assert crowded["rate-limit-panel"][3] == crowded["billing"][3] == height, "columns raise the band too"
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (1366, 768), (1920, 1200), (2560, 1440)])

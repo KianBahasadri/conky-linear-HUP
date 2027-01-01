@@ -27,12 +27,12 @@ for key, value in pairs(ui) do if type(value) == 'string' then dark[key] = value
 content = 'light\n'
 ui.draw(function()
   assert(ui == retained_ui, 'existing renderers keep the same shared table')
-  assert(ui.theme == 'light' and ui.ink == '172027' and ui.strong == '0a0d0f')
-  assert(ui.surface == 'f7f8f5' and ui.raised == 'ffffff' and ui.canvas == 'ecefec')
-  assert(ui.muted == '536168' and ui.faint == '778287')
+  assert(ui.theme == 'light' and ui.ink == '172027')
+  assert(ui.raised == 'ffffff' and ui.canvas == 'ecefec')
+  assert(ui.muted == '536168' and ui.faint == '606c71')
   assert(ui.line == 'c8d1d0' and ui.line_strong == '9dacab')
-  assert(ui.accent == '006f7c' and ui.good == '1d6846' and ui.caution == '805600')
-  assert(ui.danger == '9a332f' and ui.derived == '63559b' and ui.soft_alpha == 0.12)
+  assert(ui.accent == '006f7c' and ui.good == '536168' and ui.caution == '805600')
+  assert(ui.danger == '9a332f' and ui.derived == '172027' and ui.soft_alpha == 0.12)
 end)
 for _, invalid in ipairs({'', 'li', 'unknown', 'light dark'}) do
   content = invalid

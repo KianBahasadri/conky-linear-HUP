@@ -10,7 +10,7 @@
 - [Rate limit panel](rate-limit-panel.md) — account usage, provider discovery, and pace markers
 - [Expired credentials and stale cache](expired-credentials.md) — token refresh and fallback behavior per provider
 - [Minecraft overlay](minecraft.md) — server status and PebbleHost integration
-- [GitHub overlay](github.md) — daily contribution calendar above AI usage
+- [GitHub overlay](github.md) — daily contributions down the right edge
 - [GitHub rail blob experiments](github-rail-blob-experiments.md) — poured-shape study; reverted to the square calendar
 - [Weather and running overlay](weather.md) — current conditions, air quality, runs, and weight
 - [Workout data source](workout-data-source.md) — how workouts get from the phone to this machine
@@ -32,7 +32,7 @@
 
 ## Layout
 
-Vertical alignment matters for every overlay: columns of labels and values, gauge tops vs Linear cards, and stacked readouts should share x-positions (and matching baselines) whenever they form a visual column. Keep text and displays vertically aligned across rows; do not leave near-miss offsets.
+Vertical alignment matters for every overlay: columns of labels and values, resource readings vs task columns, and stacked readouts should share x-positions (and matching baselines) whenever they form a visual column. Keep text and displays vertically aligned across rows; do not leave near-miss offsets.
 
 ## Notes
 

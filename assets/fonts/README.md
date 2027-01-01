@@ -1,5 +1,5 @@
-IBM Plex Sans (Regular, Medium, SemiBold, Bold) and IBM Plex Mono (Regular,
-Bold), from the [IBM Plex repository](https://github.com/IBM/plex/tree/master/packages).
+Barlow (Regular, Medium, SemiBold) and Barlow Condensed (Regular, Medium), from
+the [Google Fonts repository](https://github.com/google/fonts/tree/main/ofl/barlow).
 Distributed under the accompanying [SIL Open Font License](OFL.txt).
 
 The launcher installs these files in the user's font directory so live

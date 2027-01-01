@@ -1,23 +1,24 @@
 -- The design-guide's theme tokens and passive Cairo components.
 -- Text coordinates are baselines; component coordinates are top-left corners.
--- Overlays begin directly with their content: there are no section titles,
--- and only badges, callouts, cards, and charts carry a fill.
+-- Overlays begin directly with their content; only task cards, callouts, and charts are filled.
 local module_dir = (debug.getinfo(1, 'S').source:gsub('^@', '')):match('^(.*)/') or './conky'
 local theme_path = module_dir .. '/../cache/desktop-theme'
+-- Dark cockpit: one cyan `accent` marks live data and the nearest work, `derived`
+-- marks time pace and estimates in plain ink, and only caution and danger are warm.
 local palettes = {
   dark = {
-    canvas = '080b0d', surface = '11171b', raised = '151d21',
-    ink = 'dbe3e6', strong = 'f3f6f5', muted = '849094', faint = '566166',
+    canvas = '0a0e10', raised = '121a1e',
+    ink = 'dbe3e6', muted = '8d999d', faint = '737f84',
     line = '263137', line_strong = '3a4a51',
-    accent = '62c8d8', good = '79c99e', caution = 'd6ad63',
-    danger = 'df7e78', derived = 'b9aaef', soft_alpha = 0.14,
+    accent = '62c8d8', good = '8d999d', caution = 'd6ad63',
+    danger = 'df7e78', derived = 'dbe3e6', soft_alpha = 0.14,
   },
   light = {
-    canvas = 'ecefec', surface = 'f7f8f5', raised = 'ffffff',
-    ink = '172027', strong = '0a0d0f', muted = '536168', faint = '778287',
+    canvas = 'ecefec', raised = 'ffffff',
+    ink = '172027', muted = '536168', faint = '606c71',
     line = 'c8d1d0', line_strong = '9dacab',
-    accent = '006f7c', good = '1d6846', caution = '805600',
-    danger = '9a332f', derived = '63559b', soft_alpha = 0.12,
+    accent = '006f7c', good = '536168', caution = '805600',
+    danger = '9a332f', derived = '172027', soft_alpha = 0.12,
   },
 }
 
@@ -26,7 +27,7 @@ return function(shared)
   -- Reuse one scratch struct per measurement path instead of allocating per text.
   local width_extents, text_extents, emoji_extents, callout_extents
   local ui = {
-    sans = 'IBM Plex Sans', mono = 'IBM Plex Mono',
+    sans = 'Barlow', mono = 'Barlow Condensed',
   }
   local theme_override = os.getenv('CONKY_OVERLAY_THEME')
   local function parse_ui_scale(raw)
@@ -68,15 +69,12 @@ return function(shared)
     return base or 6
   end
 
-  -- `bold` selects the 500 (`'medium'`), 600 (`true`), or 700 (`'bold'`) face.
+  -- `mono` selects the condensed face for numbers. Every weight is its own family,
+  -- because Cairo's toy API only distinguishes normal from bold.
   function ui.font(cr, size, mono, bold)
-    local family, weight = mono and ui.mono or ui.sans, CAIRO_FONT_WEIGHT_NORMAL
-    if bold == 'bold' or (mono and bold) then
-      weight = CAIRO_FONT_WEIGHT_BOLD
-    elseif bold then
-      family = bold == 'medium' and 'Conky Plex Sans Medium' or 'Conky Plex Sans SemiBold'
-    end
-    cairo_select_font_face(cr, family, CAIRO_FONT_SLANT_NORMAL, weight)
+    local family = mono and ui.mono or ui.sans
+    if bold then family = family .. ((mono or bold == 'medium') and ' Medium' or ' SemiBold') end
+    cairo_select_font_face(cr, family, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL)
     cairo_set_font_size(cr, size or 15)
   end
 
@@ -98,35 +96,13 @@ return function(shared)
     text_extents = text_extents or cairo_text_extents_t:create()
     local ext = text_extents
     cairo_text_extents(cr, label, ext)
-    local glyphs = {}
-    if opts.tracking then
-      for glyph in label:gmatch('[%z\1-\127\194-\244][\128-\191]*') do glyphs[#glyphs + 1] = glyph end
-    end
-    local advance = ext.x_advance + (opts.tracking or 0) * math.max(0, #glyphs - 1)
+    local advance = ext.x_advance
     if opts.align == 'right' then x = x - advance
     elseif opts.align == 'center' then x = x - advance / 2 end
     shared.set_hex(cr, opts.color or ui.ink, opts.alpha or 1)
-    if #glyphs > 0 then
-      for _, glyph in ipairs(glyphs) do
-        cairo_move_to(cr, x, y)
-        cairo_show_text(cr, glyph)
-        cairo_text_extents(cr, glyph, ext)
-        x = x + ext.x_advance + opts.tracking
-      end
-    else
-      cairo_move_to(cr, x, y)
-      cairo_show_text(cr, label)
-    end
+    cairo_move_to(cr, x, y)
+    cairo_show_text(cr, label)
     return advance
-  end
-
-  -- Uppercase 12px mono label; metric labels track 0.08em, table headers 0.04em.
-  function ui.label(cr, value, x, y, opts)
-    opts = opts or {}
-    opts.size, opts.mono = 12, true
-    opts.tracking = opts.tracking or 0.96
-    opts.color = opts.color or ui.muted
-    return ui.text(cr, string.upper(value), x, y, opts)
   end
 
   -- Color glyphs (Noto Color Emoji) alongside UI text; Cairo toy API does not
@@ -161,7 +137,7 @@ return function(shared)
       cairo_surface_destroy(surface)
       return ext.x_advance
     end
-    shared.set_hex(cr, ui.strong, 0.95)
+    shared.set_hex(cr, ui.ink, 0.95)
     cairo_move_to(cr, x, y)
     cairo_show_text(cr, glyph)
     return ext.x_advance
@@ -411,12 +387,12 @@ return function(shared)
       ui.path(cr, piece.d)
       cairo_set_fill_rule(cr, piece.evenodd and (CAIRO_FILL_RULE_EVEN_ODD or 1) or (CAIRO_FILL_RULE_WINDING or 0))
       if piece.fill ~= 'none' then
-        local fill_color = piece.fill == 'currentColor' and (color or ui.strong) or piece.fill
+        local fill_color = piece.fill == 'currentColor' and (color or ui.ink) or piece.fill
         shared.set_hex(cr, fill_color, piece.opacity or 1)
         if piece.stroke then cairo_fill_preserve(cr) else cairo_fill(cr) end
       end
       if piece.stroke then
-        local stroke_color = piece.stroke == 'currentColor' and (color or ui.strong) or piece.stroke
+        local stroke_color = piece.stroke == 'currentColor' and (color or ui.ink) or piece.stroke
         shared.set_hex(cr, stroke_color, 1)
         local stroke_width = piece.stroke_width or 1
         if piece.non_scaling then stroke_width = stroke_width / (scale * piece_scale) end
@@ -429,160 +405,62 @@ return function(shared)
     return true
   end
 
-  -- Status badge: 12px medium text, 3px/8px padding, no border. Neutral badges
-  -- use the raised surface; semantic ones a 14% tint with severity geometry.
-  function ui.badge(cr, label, x, y, kind, opts)
+  -- Status text: 14px medium in the severity color, on the baseline `y`.
+  function ui.status(cr, label, x, y, kind, opts)
     opts = opts or {}
-    local semantic = kind and kind ~= 'neutral' and ui[kind] or nil
-    local width = ui.width(cr, label, 12, false, 'medium') + 16
-    if opts.right then x = x - width end
-    ui.rect(cr, x, y, width, 20, semantic or ui.raised, ui.radius(kind, 10), semantic and ui.soft_alpha or 1)
-    ui.text(cr, label, x + 8, y + 14, {size = 12, color = semantic or ui.muted, bold = 'medium'})
-    return width
+    return ui.text(cr, label, x, y, {size = 14, bold = 'medium', width = opts.width,
+      color = kind and ui[kind] or ui.muted, align = opts.right and 'right' or nil})
   end
 
-  -- Metric group: uppercase mono label over a 26px bold mono value, centered.
-  function ui.metric(cr, label, value, x, y, width)
-    local center = x + width / 2
-    ui.label(cr, label, center, y + 12, {align = 'center'})
-    ui.text(cr, value, center, y + 44,
-      {size = 26, bold = 'bold', color = ui.muted, align = 'center'})
-  end
-
-  -- Realtime resource reading: a Lucide symbol over a 26px bold value with its
-  -- 12px mono unit alongside, centered in `width`.
-  function ui.reading(cr, icon, value, unit, x, y, width, color)
-    local center = x + width / 2
-    ui.icon(cr, icon, center - 8, y, 16, ui.muted)
-    local value_width = ui.width(cr, value, 26, false, 'bold')
-    local unit_width = unit ~= '' and ui.width(cr, unit, 12, true) + 5 or 0
-    local left = center - (value_width + unit_width) / 2
-    ui.text(cr, value, left, y + 46, {size = 26, bold = 'bold', color = color or ui.muted})
-    if unit ~= '' then
-      ui.text(cr, unit, left + value_width + 5, y + 46, {size = 12, mono = true, color = color or ui.muted})
+  -- Flat bar with an optional pace or limit tick; `fills` are {percent, color, alpha}
+  -- segments drawn over each other from the left edge. A `thick` bar has round ends
+  -- and a gap around its tick.
+  function ui.bar(cr, x, y, width, fills, tick, thick)
+    local height = thick or 4
+    local radius = thick and thick / 2 or 0
+    ui.rect(cr, x, y, width, height, ui.line, radius)
+    for _, fill in ipairs(fills) do
+      local filled = width * shared.clamp(fill[1], 0, 100) / 100
+      -- Anything used shows at least the round cap.
+      if thick and filled > 0 then filled = math.max(thick, filled) end
+      ui.rect(cr, x, y, filled, height, fill[2], radius, fill[3])
+    end
+    if tick then
+      local tx = math.floor(x + (width - 2) * shared.clamp(tick, 0, 100) / 100 + 0.5)
+      if thick then
+        local left, right = math.max(x, tx - 2), math.min(x + width, tx + 4)
+        ui.rect(cr, left, y, right - left, height, ui.canvas)
+      end
+      ui.rect(cr, tx, y - 3, 2, height + 6, ui.derived)
     end
   end
 
-  -- Arc gauge: a scalable 270° dial (opening at bottom) centered in `width`,
-  -- with a Lucide symbol in the upper dome and a bold number at midline.
-  -- Has an unread nominal track, an active zone fill, and an optional 2px
-  -- square-capped peak hold tick indicator at the peak reading.
-  function ui.arc_gauge(cr, icon, value, unit, x, y, width, opts)
-    opts = opts or {}
-    local size = opts.size or 132
-    local s = size / 112
-    local max = opts.max or 100
-    local warning = opts.warning
-    local critical = opts.critical
-    local num_color = opts.color or ui.muted
-    local measured = opts.measured ~= false
-
-    local dial_x = x + math.floor((width - size) / 2)
-    local dial_y = y
-    local cx = dial_x + size / 2
-    local cy = dial_y + 58 * s
-    local r = 52 * s
-    local band_w = math.max(2, math.floor(8 * s + 0.5))
-    local tick_len = 7 * s
-    local tick_w = math.max(1.5, 2 * s)
-
-    local deg_to_rad = math.pi / 180
-    local start_rad = 135 * deg_to_rad
-    local end_rad = 405 * deg_to_rad
-
-    local function to_rad(val)
-      local t = max > 0 and (val / max) or 0
-      t = shared.clamp(t, 0, 1)
-      return (135 + t * 270) * deg_to_rad
-    end
-
-    local num_val = tonumber(opts.reading)
-    local has_fill = measured and num_val ~= nil and num_val > 0
-    local has_bands = warning ~= nil or critical ~= nil
-    local peak_val = measured and tonumber(opts.peak) or nil
-    local is_peak_gauge = opts.peak_hold == true or (peak_val ~= nil)
-
-    -- 1. Unread nominal track, including the rounded end cap.
-    local track_start = has_fill and to_rad(num_val) or start_rad
-    if end_rad - track_start >= 0.007 then
+  -- A round-capped 270° dial around its value, with a dot at the recent peak.
+  -- `fill` and `peak` are fractions of the scale; nil leaves an empty track.
+  function ui.dial(cr, label, value, unit, cx, cy, radius, fill, peak, color)
+    local band = radius * 0.27
+    local cap = band / 2 / radius
+    local first, sweep = math.rad(135), math.rad(270)
+    local function angle(fraction) return first + shared.clamp(fraction, 0, 1) * sweep end
+    local function arc(last, hex)
       cairo_new_path(cr)
-      cairo_arc(cr, cx, cy, r, track_start, end_rad)
-      shared.set_hex(cr, ui.line, 1)
-      cairo_set_line_width(cr, band_w)
-      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT or 0)
+      cairo_arc(cr, cx, cy, radius, first, math.max(first + 0.001, last))
+      shared.set_hex(cr, hex, 1)
+      cairo_set_line_width(cr, band)
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND or 1)
       cairo_stroke(cr)
     end
-    if not has_fill then
-      ui.circle(cr, cx + r * math.cos(start_rad), cy + r * math.sin(start_rad), band_w / 2, ui.line, 1)
+    arc(first + sweep, ui.line)
+    -- The round end stops at the reading instead of passing it.
+    if fill and fill > 0 then arc(angle(fill) - cap, color or ui.accent) end
+    if peak and peak > 0 then
+      ui.circle(cr, cx + radius * math.cos(angle(peak)), cy + radius * math.sin(angle(peak)), band * 0.34, ui.derived)
     end
-    ui.circle(cr, cx + r * math.cos(end_rad), cy + r * math.sin(end_rad), band_w / 2, ui.line, 1)
-
-    -- 2. Active zone arc fill
-    if has_fill then
-      local cap_angle = (band_w / 2) / r
-      local fill_rad = is_peak_gauge and math.max(start_rad, to_rad(num_val) - cap_angle) or to_rad(num_val)
-      local fill_color = ui.accent
-      local fill_alpha = 1.0
-      if has_bands then
-        if critical and num_val >= critical then
-          fill_color, fill_alpha = ui.danger, 1.0
-        elseif warning and num_val >= warning then
-          fill_color, fill_alpha = ui.caution, 1.0
-        else
-          fill_color, fill_alpha = ui.good, 0.6
-        end
-      end
-      if fill_rad > start_rad then
-        cairo_new_path(cr)
-        cairo_arc(cr, cx, cy, r, start_rad, fill_rad)
-        shared.set_hex(cr, fill_color, fill_alpha)
-        cairo_set_line_width(cr, band_w)
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND or 1)
-        cairo_stroke(cr)
-      else
-        ui.circle(cr, cx + r * math.cos(start_rad), cy + r * math.sin(start_rad), band_w / 2, fill_color, fill_alpha)
-      end
-    end
-
-    -- 3. Peak hold tick line across radius 45px to 59px (r - 7*s to r + 7*s)
-    if is_peak_gauge and peak_val ~= nil and peak_val > 0 then
-      local peak_rad = to_rad(peak_val)
-      local cos_t, sin_t = math.cos(peak_rad), math.sin(peak_rad)
-      cairo_new_path(cr)
-      cairo_move_to(cr, cx + (r - tick_len) * cos_t, cy + (r - tick_len) * sin_t)
-      cairo_line_to(cr, cx + (r + tick_len) * cos_t, cy + (r + tick_len) * sin_t)
-      shared.set_hex(cr, ui.strong, 1)
-      cairo_set_line_width(cr, tick_w)
-      cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE or 2)
-      cairo_stroke(cr)
-    end
-
-    -- 4. Lucide symbol in upper dome
-    local icon_size = math.max(14, math.floor(24 * s + 0.5))
-    local icon_top = math.floor(cy - 44 * s + 0.5)
-    ui.icon(cr, icon, cx - icon_size / 2, icon_top, icon_size, ui.muted)
-
-    -- 5. Value and unit centered at dial midline (cy)
-    local num_size = math.max(14, math.floor(26 * s + 0.5))
-    local unit_size = math.max(9, math.floor(12 * s + 0.5))
-    local gap_val = math.max(2, math.floor(5 * s + 0.5))
-    local val_str = tostring(value or '—')
-    local unit_str = tostring(unit or '')
-    local val_w = ui.width(cr, val_str, num_size, false, 'bold')
-    local unit_w = unit_str ~= '' and (ui.width(cr, unit_str, unit_size, true) + gap_val) or 0
-    local left = cx - (val_w + unit_w) / 2
-    local baseline = math.floor(cy + 9 * s + 0.5)
-    ui.text(cr, val_str, left, baseline, {size = num_size, bold = 'bold', color = num_color})
-    if unit_str ~= '' then
-      ui.text(cr, unit_str, left + val_w + gap_val, baseline, {size = unit_size, mono = true, color = num_color})
-    end
-    if opts.label then
-      local label_size = math.max(9, math.floor(12 * s + 0.5))
-      local label = tostring(opts.label)
-      local label_width = ui.width(cr, label, label_size, true)
-      ui.text(cr, label, cx - label_width / 2, math.floor(cy + 42 * s + 0.5),
-        {size = label_size, mono = true, color = ui.muted})
-    end
+    ui.text(cr, value, cx, cy + radius * 0.31, {size = radius * 0.86, mono = true, bold = true,
+      color = color or ui.ink, align = 'center'})
+    -- The dial itself reads as a percentage; any other unit joins the label.
+    if unit ~= '' and unit ~= '%' then label = label .. ' ' .. unit end
+    ui.text(cr, label, cx, cy + radius + 20, {size = 15, mono = true, color = color or ui.muted, align = 'center'})
   end
 
   -- Inline callout: a semibold status label followed by its message, borderless.
@@ -686,7 +564,7 @@ return function(shared)
 
   function ui.footer(cr, text, width, height, color)
     if text and text ~= '' then
-      ui.text(cr, text, width, height - 4, {size = 11, mono = true, color = color or ui.muted, align = 'right'})
+      ui.text(cr, text, width, height - 4, {size = 13, mono = true, color = color or ui.muted, align = 'right'})
     end
   end
 

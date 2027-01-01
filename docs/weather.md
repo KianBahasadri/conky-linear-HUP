@@ -1,52 +1,30 @@
 # Weather and running overlay
 
-The thermometer and compact personal-metrics (running and weight) windows sit
-side-by-side at the bottom left of each monitor, between the left monitor edge
-and the rate-limit panel. The former top-right temperature, apparent-temperature,
-AQI, UV, condition, and location readouts are removed. Both personal-metrics
-bands communicate progress implicitly through semantic color and micro-charts
-rather than explicit section headers or status chips:
+The weather summary and the personal-metrics (running and weight) window sit
+stacked at the bottom left of each monitor. The temperature is the largest number.
+Below it a row of tiles, each a number over its unit, describes the latest session,
+then the work index and the weight each have a chart; accent marks only the latest
+weigh-in and the work index. With a vertical [contribution calendar](github.md) the two
+charts sit side by side; with a horizontal one they stack at full width under larger
+numbers.
 
-- **Training (top 62px band):** Three compact static rows retain total distance,
-  running pace, a loop icon with lap count, run age, push/pull/sit totals, a
-  heart icon with HR, and elapsed circuit time (or session duration when no
-  circuit was detected). A tilde marks partial HR coverage. Narrow widths
-  shorten units and omit the redundant `reps` word before hiding a value;
-  unknown-multiplier `/lap` qualifiers stay intact.
-
-  The third row holds the combined work index/change in blue and workout-time
-  model temperature/humidity in purple. Estimated weather carries a tilde.
-  Compact weather retains temperature/humidity while dropping the redundant
-  unit letter, with a rounded temperature-only fallback for unusually long
-  values. This replaces repeated prose/color-key labels with the data itself.
-
-  The plot gets 20px of height inside the original training band. One combined
-  curve uses thick solid blue strokes and filled markers for recorded inputs, and
-  dashed purple strokes with hollow markers for its optional two-workout
-  extrapolation. A canvas-colored outline separates strokes and markers from
-  the distance bars. Blue is `#72aaff` in dark mode and `#2563b8` in light;
-  estimates use the derived purple token. Higher-contrast, spaced bars show
-  total-distance history with the running share filled. Unknown running shares
-  stay neutral, and projected positions never acquire observed distance bars.
-  Bars retain a linear scale from zero. The line uses a padded range containing
-  the neutral 100-point guide, with a minimum span of 40 index points so tiny
-  changes are not magnified. This changes the drawing scale, not the index.
-  Missing recorded values remain gaps and estimates never replace the recorded
-  endpoint. [Exercise progression](run-analysis.md) owns normalization,
-  component selection, missing-data rules, and projection meaning.
-- **Weight (bottom 49px band):** The first line shows the latest weigh-in, the
-  signed 30-day trend delta (colored green when moving toward the openScale goal
-  weight, red when moving away), and measurement age (caution yellow when >3
-  days ago, danger red when >5 days ago, or `Stale`). The second
-  line shows the step change and previous weigh-in date on the left and the
-  target weight (`→ 183 lb`) on the right. Underneath, a 12-weigh-in trajectory
-  sparkline plots shaded segment areas and curve segments colored by direction
-  (green when weight decreased, red when it increased) above a grounded
-  baseline against the dashed 30-day average baseline, ending with a matching
-  endpoint marker flush with the adjacent panels' bottom rail. The [phone data source](workout-data-source.md#weight-backups-from-openscale)
+- **Training:** the first row holds the latest distance, duration, running pace, heart
+  rate, where a tilde marks partial coverage, and push-up/pull-up/sit-up
+  repetitions, which lead when there was no distance. Below, bars show the distance of the last 12 sessions from zero. The accent
+  line over them is the combined work index on its own scale of at least 40 points,
+  its dashed end the forecast, and the number beside it the latest value over its change.
+  Without an index the latest bar takes the accent instead.
+  `Stale`, or an age of 10 days or more, appears in caution in place of the first unit.
+  Laps and workout-time weather stay in the cache;
+  [Exercise progression](run-analysis.md) owns the meaning of these values.
+- **Weight:** the latest weigh-in beside its signed 30-day trend, in danger when
+  moving away from the goal, and the openScale goal weight. The line follows the
+  last 12 weigh-ins over a range of at least one unit. The age appears after
+  3 days in caution and after 5 in danger. The
+  [phone data source](workout-data-source.md#weight-backups-from-openscale)
   describes how openScale backups are read. An unreadable or incomplete upload
-  keeps the last successful weight summary and marks it `Stale`; without a
-  successful reading, the section shows an explanatory placeholder.
+  keeps the last successful weight and marks it `Stale`; without a successful
+  reading, the section shows an explanatory placeholder.
 
 Weather forecasts come from Open-Meteo. Air-quality data from the Copernicus
 Atmosphere Monitoring Service (CAMS) through Open-Meteo remains in the cache
@@ -54,34 +32,15 @@ for run guidance. The fetcher keeps the last successful result when a refresh
 fails; the thermometer is dimmed and marked `Stale`. Partial responses missing
 valid current weather or air-quality fields are treated as failed refreshes.
 
-## Thermometer
+## Weather summary
 
-`conky/thermometer-component.lua` implements the design-guide weather summary in
-a transparent 120px-wide, 124px-high window. A 92px thermometer sits beside a
-16px Lucide weather glyph above detail rows: sunrise and sunset, plus dynamic
-notable conditions for UV index, rain chance, air quality, and wind speed.
-Detail rows use 12px glyphs and 11px IBM Plex Mono text. Sun times use 12-hour
-time with AM/PM, such as `6:30 AM` and `7:00 PM`. There are no persistent
-temperature numbers, ticks, average markers, or enclosing panel. The shipped
-overlay uses half-size graphics and spacing, with minimum text and detail-glyph
-sizes for readability.
-
-The component measures the visible detail rows and fits their row pitch and the
-gaps between rows and the weather glyph into the window's bounded bottom-row
-band. Sparse lists stay centered in that band; crowded lists tighten the pitch
-and glyph gap without shrinking the 11px detail text or 12px detail glyphs, so
-all six readings and the `Stale` label remain inside the window. The weather
-glyph centers over the full detail group. Its default placement is
-`right-icon-above`; alternatives are `left-icon-above`, `right-icon-below`,
-`left-icon-below`, `stack-above`, and `stack-below`. Side placements center the
-whole information stack against the thermometer; vertical placements share a
-center axis. Glyph sizes accept 16–64px before scaling. The independent boolean
-options `show_sun_times`, `show_uv_index`, `show_rain_chance`, `show_air_quality`,
-and `show_wind_speed` default to `true`; hiding rows removes their space and
-recenters the remaining content. Detail rows omit negligible readings:
+`conky/thermometer-renderer.lua` draws the current temperature in Celsius at 60px
+beside a comparison with the past week, a condition glyph, and up to two lines of
+readings: UV index, rain chance, air quality, wind speed, and the next sunrise or
+sunset. Sun times use 12-hour time with AM/PM and give way first when the readings
+do not fit. Readings omit negligible values:
 0% rain, UV under 1.0, AQI 50 or below (good air), and wind under 12 km/h (8 mph)
-are hidden so only notable conditions take up space. Displayed detail text and
-glyphs use semantic colors:
+are hidden so only notable conditions take up space. Readings use semantic colors:
 - **UV Index:** muted for low readings (1.0–2.9), caution (yellow) for moderate
   levels (≥3.0), and danger (red) for dangerous exposure (≥8.0).
 - **Rain Chance:** muted for slight chances (1–49%), and caution (yellow) when
@@ -92,24 +51,23 @@ glyphs use semantic colors:
   when strong (≥30 km/h / ≥20 mph), and danger (red) for severe wind (≥50 km/h /
   ≥30 mph).
 
-The tube fill height compares the unrounded current Celsius reading with the
+The comparison sets the unrounded current Celsius reading with the
 mean of the previous seven complete local days' daily mean temperatures,
 excluding today. The [Open-Meteo forecast request](https://open-meteo.com/en/docs)
 includes `past_days=7` and `temperature_2m_mean` for the same coordinates. The
 comparison data stays in Celsius; unit conversion applies only to the other
 cached weather and run-guidance fields.
 
-| Difference from the seven-day mean | Fill |
+| Difference from the seven-day mean | Text |
 | --- | --- |
-| At or below −6°C | Bulb only |
-| Above −6°C and below −2°C | Quarter tube |
-| −2°C through +2°C | Half tube |
-| Above +2°C and below +6°C | Three-quarter tube |
-| At or above +6°C | Full tube |
+| At or below −6°C | Far below average |
+| Above −6°C and below −2°C | Below average |
+| −2°C through +2°C | Around average |
+| Above +2°C and below +6°C | Above average |
+| At or above +6°C | Far above average |
 
-Fill color is muted for bulb through half tube, and caution (yellow) for
-three-quarter and full tube. When `thermometer.danger` is true, the tube and
-bulb use danger (red) instead, and a red `triangle-alert` glyph replaces the
+When `thermometer.danger` is true, the temperature uses danger and a red
+`triangle-alert` glyph replaces the
 usual weather icon. Danger is derived from current conditions because Open-Meteo
 does not provide an official alert feed: WMO thunderstorm codes `95`/`96`/`97`/`99`,
 current temperature at or above `35°C`, or at or below `−15°C`.
@@ -152,21 +110,15 @@ position overrides are documented in [Configuration](configuration.md).
 
 ## Display
 
-The 120×124px thermometer window is pinned 8px from the left and bottom monitor
-edges. Its drawing clearance surrounds the visible bottom-row band. The
-personal-metrics window (`188px` wide on standard displays, `132px` on narrow
-displays) sits 8px to its right and uses the shared 112px bottom-row height,
-matching the wide rate-limit panel and visible billing map. Its top moves down
-12px from the thermometer window's top, keeping their visible content flush at
-both edges. When Minecraft is enabled, both sit 24px above it. Repository and
-standalone session lists reserve room above them and page their records when
-needed.
+The weather summary is 52px tall, with the personal-metrics window 8px below it and the
+20px Minecraft panel 8px below that when it is enabled. All three span the left rail.
+Together they fill the quota band beside a vertical calendar, or rise to the top of a
+horizontal one; the charts take the height that is left.
+Repository and standalone session lists reserve room above them.
 
 All three components stay visible at the supported monitor sizes, including
-1280×720. Training and weight retain their 62px and 49px heights, with 1px
-between them to fit the shared row. Manually shortened windows
-retain both static summaries, omitting the third training row and charts as
-necessary. No metrics are paginated. Both windows use
+1280×720. A window too short for the charts keeps both large numbers. No metrics
+are paginated. Both windows use
 `WEATHER_OVERLAY_ENABLED`; `WEATHER_GAP_X` and `WEATHER_GAP_Y` continue to move
 only the personal-metrics window. Shared styling belongs to the
 [Desktop design system](design-system.md).

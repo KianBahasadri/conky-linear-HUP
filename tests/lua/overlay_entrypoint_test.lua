@@ -33,7 +33,6 @@ end
 
 eq(renderer_load_count(), 0, 'entrypoint loads no renderer eagerly')
 eq(type(conky_draw_linear_cards), 'function', 'linear draw hook is registered')
-eq(type(conky_linear_height_spacer), 'function', 'linear spacer hook is registered')
 eq(type(conky_draw_rate_limit_panel), 'function', 'rate limit draw hook is registered')
 eq(type(conky_draw_minecraft_status), 'function', 'minecraft draw hook is registered')
 eq(type(conky_draw_github_tracker), 'function', 'github draw hook is registered')
@@ -43,10 +42,10 @@ eq(type(conky_draw_resource_monitor), 'function', 'resource draw hook is registe
 eq(type(conky_draw_sessions), 'function', 'sessions draw hook is registered')
 eq(type(conky_draw_git_status), 'function', 'git draw hook is registered')
 
-conky_linear_height_spacer()
-eq(renderer_load_count(), 1, 'first linear hook loads only linear renderer')
-conky_linear_height_spacer()
-eq(renderer_load_count(), 1, 'second linear hook reuses cached renderer')
+conky_rate_limit_panel_height_spacer()
+eq(renderer_load_count(), 1, 'first quota hook loads only the quota renderer')
+conky_rate_limit_panel_height_spacer()
+eq(renderer_load_count(), 1, 'second quota hook reuses cached renderer')
 
 -- With no conky_window the draw exits before any Cairo calls, while still
 -- proving that a second hook loads only its own renderer.

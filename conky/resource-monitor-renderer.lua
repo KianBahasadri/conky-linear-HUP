@@ -1,24 +1,17 @@
--- Realtime resource readings: two rows of compact 270° arc gauges with peak
--- hold indicators on zero-based scales.
+-- Realtime resource readings: rows of four dials on zero-based scales, each with a
+-- tick holding its recent peak.
 return function(shared, repo_root)
   local ui = shared.ui
   local interval = 1
-  local history_limit = math.floor(shared.clamp(tonumber(os.getenv('RESOURCE_HISTORY_SAMPLES')) or 90, 30, 180))
   local network_max = (tonumber(os.getenv('RESOURCE_NETWORK_MAX_MBPS')) or 12.5) * 1048576
   if network_max <= 0 then network_max = 12.5 * 1048576 end
   local disk_max = (tonumber(os.getenv('RESOURCE_DISK_MAX_MBPS')) or 500) * 1048576
   if disk_max <= 0 then disk_max = 500 * 1048576 end
-  local history = {}
-  local peaks = {}
-  local last_peak_time = nil
-
-  -- Peak hold decay: design guide defaults to 5% (0.05) of channel.max per second.
-  -- Slowed 100x from that baseline so a spike stays visible for minutes.
-  local raw_peak_decay = tonumber(os.getenv('RESOURCE_PEAK_DECAY_RATE'))
-  local peak_decay_fraction = 0.0005
-  if raw_peak_decay and raw_peak_decay > 0 then
-    peak_decay_fraction = raw_peak_decay > 1 and (raw_peak_decay / 100) or raw_peak_decay
-  end
+  local previous, peaks = nil, {}
+  -- Fraction of the scale a held peak falls per second, slow enough that a spike is
+  -- still visible after looking away.
+  local peak_decay = tonumber(os.getenv('RESOURCE_PEAK_DECAY_RATE')) or 0.0005
+  if peak_decay <= 0 then peak_decay = 0.0005 elseif peak_decay > 1 then peak_decay = peak_decay / 100 end
 
   local net_week_seconds = 7 * 24 * 3600
   local net_week_flush_interval = 30
@@ -527,17 +520,6 @@ return function(shared, repo_root)
     }
   end
 
-  local function record_status(status)
-    if #history > 0 and history[#history].timestamp == status.timestamp then
-      history[#history] = status
-    else
-      table.insert(history, status)
-    end
-    while #history > history_limit do
-      table.remove(history, 1)
-    end
-  end
-
   local function rate(bytes)
     if bytes >= 1073741824 then return string.format('%.1f', bytes / 1073741824), 'GB/s' end
     if bytes >= 1048576 then
@@ -552,58 +534,21 @@ return function(shared, repo_root)
     return sample[channel.field] ~= nil and (not channel.needs_delta or sample.measured)
   end
 
-  -- Positions come from elapsed time inside the fixed window; a delivery gap
-  -- longer than 1.5 intervals breaks the trace instead of being bridged.
-  local function plot(cr, channel, x, y, width, current_reading)
-    local now = os.time()
-    local window = history_limit * interval
-    local bottom = y + 20
-    local scale_h = 16
-    local function sx(timestamp) return x + shared.clamp((timestamp - (now - window)) / window, 0, 1) * width end
-    local function sy(value) return bottom - math.min(1, value / channel.max) * scale_h end
-    ui.line_between(cr, x, bottom, x + width, bottom, ui.line, 1)
-    if channel.warning and channel.warning <= channel.max then
-      ui.dash(cr, x, sy(channel.warning), x + width, sy(channel.warning), ui.caution, 1, 3, 4, 0.45)
-    end
-    local trace_color, trace_alpha, area_alpha = ui.accent, 1.0, 0.12
-    if channel.warning or channel.critical then
-      if channel.critical and current_reading and current_reading >= channel.critical then
-        trace_color, trace_alpha, area_alpha = ui.danger, 1.0, 0.20
-      elseif channel.warning and current_reading and current_reading >= channel.warning then
-        trace_color, trace_alpha, area_alpha = ui.caution, 1.0, 0.20
-      else
-        trace_color, trace_alpha, area_alpha = ui.good, 0.50, 0.12
-      end
-    end
-    local segment, previous = {}, nil
-    local function flush()
-      if #segment > 1 then
-        local area = {}
-        for _, p in ipairs(segment) do area[#area + 1] = p end
-        area[#area + 1] = {segment[#segment][1], bottom}
-        area[#area + 1] = {segment[1][1], bottom}
-        ui.polygon(cr, area, trace_color, area_alpha)
-        ui.polyline(cr, segment, trace_color, 1.5, trace_alpha)
-      elseif #segment == 1 then
-        ui.circle(cr, segment[1][1], segment[1][2], 2, trace_color, trace_alpha)
-      end
-      segment = {}
-    end
-    for _, sample in ipairs(history) do
-      local available = reading_available(sample, channel)
-      if not available or (previous and sample.timestamp - previous > interval * 1.5) then flush() end
-      if available then segment[#segment + 1] = {sx(sample.timestamp), sy(sample[channel.field])} end
-      previous = sample.timestamp
-    end
-    flush()
+  -- The highest recent fraction of the scale, falling slowly once readings drop.
+  local function hold_peak(field, fraction, elapsed)
+    local held = peaks[field]
+    if held and elapsed <= 30 then fraction = math.max(fraction, held - peak_decay * elapsed) end
+    peaks[field] = math.min(1, fraction)
+    return peaks[field]
   end
 
   local function draw()
     ui.draw(function(cr, width, height)
-      local status = collect_status(history[#history])
+      local status = collect_status(previous)
       local gpus = parse_gpus(status.timestamp)
       for _, gpu in ipairs(gpus) do status['gpu:' .. gpu.id] = gpu.percent end
-      record_status(status)
+      local elapsed = previous and math.max(0, status.timestamp - previous.timestamp) or 0
+      previous = status
       record_net_week_peaks(status)
 
       local rx_week_peak, tx_week_peak = get_network_week_peaks(status.network_id)
@@ -612,11 +557,11 @@ return function(shared, repo_root)
       local tx_max = math.max((tx_week_peak and tx_week_peak > 0) and tx_week_peak or default_ceiling, status.tx_rate or 0, 1024)
 
       local channels = {
-        {field = 'cpu', icon = 'cpu', max = 100, warning = 80, critical = 95, needs_delta = true},
-        {field = 'ram', icon = 'memory-stick', max = 100, warning = 80, critical = 95},
+        {field = 'cpu', label = 'CPU', max = 100, warning = 80, critical = 95, needs_delta = true},
+        {field = 'ram', label = 'Memory', max = 100, warning = 80, critical = 95},
         {
           field = 'rx_rate',
-          icon = 'download',
+          label = 'Down',
           max = rx_max,
           warning = rx_max * 0.80,
           critical = rx_max * 0.95,
@@ -625,7 +570,7 @@ return function(shared, repo_root)
         },
         {
           field = 'tx_rate',
-          icon = 'upload',
+          label = 'Up',
           max = tx_max,
           warning = tx_max * 0.80,
           critical = tx_max * 0.95,
@@ -635,102 +580,44 @@ return function(shared, repo_root)
       }
       for _, gpu in ipairs(gpus) do
         channels[#channels + 1] = {
-          field = 'gpu:' .. gpu.id, icon = 'gpu', label = gpu.label,
+          field = 'gpu:' .. gpu.id, label = gpu.label or 'GPU',
           max = 100, warning = 80, critical = 95,
         }
       end
       if #gpus == 0 then
-        channels[#channels + 1] = {field = 'gpu', icon = 'gpu', max = 100, warning = 80, critical = 95}
+        channels[#channels + 1] = {field = 'gpu', label = 'GPU', max = 100, warning = 80, critical = 95}
       end
       for _, channel in ipairs({
         {
-          field = 'disk_read_rate', icon = 'hard-drive-upload', bytes = true,
+          field = 'disk_read_rate', label = 'Read', bytes = true,
           max = disk_max, warning = disk_max * 0.80, critical = disk_max * 0.95,
         },
         {
-          field = 'disk_write_rate', icon = 'hard-drive-download', bytes = true,
+          field = 'disk_write_rate', label = 'Write', bytes = true,
           max = disk_max, warning = disk_max * 0.80, critical = disk_max * 0.95,
         },
       }) do channels[#channels + 1] = channel end
 
       local columns, rows = 4, math.ceil(#channels / 4)
-      local gap, row_gap = 4, 4
-      local max_col_width = math.floor((width - (columns - 1) * gap) / columns)
-      local column_width = math.min(76, max_col_width)
-      local full_row_height = math.floor((height - (rows - 1) * 8) / rows)
-      local dial_size = math.min(column_width, 68, full_row_height)
-      local show_sparkline = full_row_height >= dial_size + 36
-      local row_pitch = show_sparkline and (full_row_height + 8) or (dial_size + row_gap)
-      local left_x = math.max(0, width - (columns * column_width + (columns - 1) * gap))
-      local top = 0
-
-      local now = status.timestamp or os.time()
-      local dt = last_peak_time and math.max(0, math.min(30, now - last_peak_time)) or 0
-      last_peak_time = now
-
+      local pitch = math.min(97, height / rows)
+      -- The band is centered on the radius, so the dial's outer edge is 1.14 radii out.
+      local outer = math.min(33, (width / columns - 8) / 2, (pitch - 24) / 2)
       for index, channel in ipairs(channels) do
-        local x = left_x + ((index - 1) % columns) * (column_width + gap)
-        local y = top + math.floor((index - 1) / columns) * row_pitch
-        local value, unit, color = '—', '', ui.muted
-        local reading = nil
-        local measured = reading_available(status, channel)
-        if measured then
-          reading = status[channel.field]
-          if channel.bytes then
-            value, unit = rate(reading)
-          else
-            value, unit = string.format('%.0f', reading), '%'
-          end
+        local cx = outer + (index - 1) % columns * (width - 2 * outer) / (columns - 1)
+        local cy = outer + math.floor((index - 1) / columns) * pitch
+        local value, unit, color, fill, peak = '—', '', nil, nil, nil
+        if reading_available(status, channel) then
+          local reading = status[channel.field]
+          if channel.bytes then value, unit = rate(reading)
+          else value, unit = string.format('%.0f', reading), '%' end
+          if reading >= channel.critical then color = ui.danger
+          elseif reading >= channel.warning then color = ui.caution end
+          fill = reading / channel.max
+          peak = hold_peak(channel.field, fill, elapsed)
         end
-
-        if measured and reading then
-          if channel.critical and reading >= channel.critical then
-            color = ui.danger
-          elseif channel.warning and reading >= channel.warning then
-            color = ui.caution
-          end
-        end
-
-        local peak = nil
-        if measured and reading ~= nil then
-          local cur_peak = peaks[channel.field]
-          if cur_peak == nil or dt > 30 then
-            cur_peak = reading
-          elseif reading >= cur_peak then
-            cur_peak = reading
-          elseif dt > 0 then
-            local decay_rate = channel.max * peak_decay_fraction
-            cur_peak = math.max(reading, cur_peak - decay_rate * dt)
-          end
-          if cur_peak > channel.max then cur_peak = channel.max end
-          peaks[channel.field] = cur_peak
-          peak = cur_peak
-        end
-
-        ui.arc_gauge(cr, channel.icon, value, unit, x, y, column_width, {
-          size = dial_size,
-          label = channel.label,
-          max = channel.max,
-          warning = channel.warning,
-          critical = channel.critical,
-          color = color,
-          reading = reading,
-          peak = peak,
-          peak_hold = true,
-          measured = measured,
-        })
-        if show_sparkline then
-          plot(cr, channel, x, y + dial_size + 2, column_width, reading)
-        end
+        ui.dial(cr, channel.label, value, unit, cx, cy, outer / 1.14, fill, peak, color)
       end
     end)
   end
-  return {
-    draw = draw,
-    _test = {
-      peaks = peaks,
-      get_peaks = function() return peaks end,
-      decay_fraction = peak_decay_fraction,
-    },
-  }
+  return {draw = draw}
 end

@@ -1,10 +1,20 @@
 # GitHub contributions
 
-The overlay shows a flat daily contribution calendar above AI usage. Weeks
-advance left to right and weekdays run top to bottom. Cyan intensity encodes
-GitHub's 0–4 activity levels. A stale cache is labeled with a caution badge,
-and the calendar gives up whatever width that badge needs. Shared styling and
-placement are described in the [Desktop design system](design-system.md).
+The calendar shows daily contributions as 10px squares on a 12px grid, so every gap is
+equal. Brightness encodes GitHub's 0–4 activity levels. `GITHUB_CALENDAR` picks its
+direction, and the left stack changes with it:
+
+- `vertical` (default): a strip down the right screen edge, as many recent weeks as fit
+  between the resource dials and the spend map, up to a year. Weeks run top to bottom,
+  the latest last. Weather, training, and weight stay inside the quota band, with the
+  two charts side by side.
+- `horizontal`: above the spend map, 25 weeks on wide monitors and 21 on smaller ones,
+  running left to right. The left stack rises to the calendar's top, with the two
+  charts stacked at full width.
+
+The calendar has no title. On a stale cache, `Stale` takes the place of the oldest
+weeks. Shared styling and placement are
+described in the [Desktop design system](design-system.md).
 
 ## Data
 

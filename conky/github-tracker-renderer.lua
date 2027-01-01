@@ -1,8 +1,10 @@
--- Daily contribution calendar.
+-- Recent contributions as square days. Weeks run along the window's longer side, the
+-- latest last.
 return function(shared, repo_root)
   local github_path = repo_root .. '/cache/github-contributions.json'
   local ui = shared.ui
-  local weeks_max, columns = 105, 7
+  -- Whole pixels keep every gap the same width.
+  local step, size = 12, 10
   local function parse_entries()
     local content = shared.read_file(github_path)
     if not content or not shared.json_boolean(content, 'ok', false) then
@@ -26,10 +28,6 @@ return function(shared, repo_root)
       end
     end
 
-    while #entries > weeks_max * columns do
-      table.remove(entries, 1)
-    end
-
     return entries
   end
 
@@ -46,24 +44,24 @@ return function(shared, repo_root)
       local entries = parse_entries()
       local raw = shared.read_file(github_path) or '{}'
       if #entries == 0 then
-        ui.text(cr, 'Contribution data unavailable', 0, 16, {size = 13.5, color = ui.muted}); return
+        ui.text(cr, 'No contributions', 0, 14, {size = 15, mono = true, color = ui.muted, width = width}); return
       end
       local stale = shared.json_boolean(raw, 'stale', false)
-      local badge_width = 0
-      if stale then badge_width = ui.badge(cr, 'Stale', width, 0, 'caution', {right = true}) + 12 end
-      local reserved = badge_width
       local offset = weekday_offset(entries[1])
       local weeks = math.ceil((offset + #entries) / 7)
-      local step = math.floor(math.min((width - reserved) / weeks, height / 7))
-      local size = math.max(1, step - 3)
-      local left = 0
-      local top = math.max(0, math.floor((height - 7 * step) / 2))
+      local vertical = height > width
+      -- `Stale` takes the place of the oldest weeks: two rows, or four columns.
+      local skipped = not stale and 0 or vertical and 2 or 4
+      local room = math.floor(((vertical and height or width) + step - size) / step) - skipped
+      local first_week = math.max(0, weeks - room)
+      if stale then ui.status(cr, 'Stale', 0, 14, 'caution') end
       for index, entry in ipairs(entries) do
         local slot = index - 1 + offset
-        local week, day = math.floor(slot / 7), slot % 7
-        local x, y = left + week * step, top + day * step
-        ui.rect(cr, x, y, size, size, ui.surface, 0)
-        if entry.level > 0 then ui.rect(cr, x, y, size, size, ui.accent, 0, 0.18 + entry.level * 0.18) end
+        local week = math.floor(slot / 7) - first_week
+        local column, row = week + skipped, slot % 7
+        if vertical then column, row = row, column end
+        if week >= 0 then ui.rect(cr, column * step, row * step, size, size,
+          entry.level > 0 and ui.accent or ui.line, 2, ({0.5, 0.25, 0.42, 0.6, 0.8})[entry.level + 1]) end
       end
     end)
   end

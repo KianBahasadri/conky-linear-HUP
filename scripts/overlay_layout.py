@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KEYS = ("linear", "rate-limit-panel", "minecraft", "github", "weather", "thermometer",
         "resource-monitor", "billing", "git", "sessions")
-BOTTOM_ROW_HEIGHT = 112
+BAND_HEIGHT = 166
+RESOURCE_HEIGHT = 194
 
 
 def cache_object(name, cache_dir):
@@ -84,20 +85,20 @@ def cache_counts(cache_dir):
     if any(c.get("dueToday") and not c.get("done") for c in cards):
         cards = [c for c in cards if any(c.get(k) for k in
                  ("done", "dueToday", "competitionUpcoming", "backlogDueSoon"))]
-    accounts = 0
-    gemini_pro = 0
+    accounts, quota_rows = 0, []
     for provider in ("codex", "cursor", "gemini", "opencode", "backblaze"):
         try:
             lines = (cache_dir / f"{provider}-usage-render.tsv").read_text().splitlines()
         except OSError:
             continue
-        for line in lines:
-            if line.startswith("account\t"):
-                accounts += 1
+        rows = sum(line.startswith("account\t") for line in lines)
         if provider == "gemini":
-            accounts += _gemini_companion_count(lines)
+            rows += _gemini_companion_count(lines)
+        accounts += rows
+        if rows:
+            quota_rows.append(rows)
     sessions = cache_object("sessions.json", cache_dir)
-    return {"cards": len(cards), "accounts": accounts, "gemini_pro": gemini_pro,
+    return {"cards": len(cards), "accounts": accounts, "quota_rows": quota_rows,
             "sessions": len(sessions.get("devices") or []) + len(sessions.get("sessions") or []),
             "providers": len(cache_object("billing-usage.json", cache_dir).get("providers") or [])}
 
@@ -110,79 +111,60 @@ def plan(width, height, top=40, counts=None, env=None, scale=1.0):
         width = max(1, round(width / scale))
         height = max(1, round(height / scale))
     counts, env = counts or {}, os.environ if env is None else env
-    margin, gutter = 8, 24
+    wide = width >= 1600
+    margin, gutter, rail = (32, 40, 300) if wide else (8, 24, 260)
     available = height - top - margin
-    left = 316 if width >= 1600 else 260
-    right = 400 if width >= 1600 else 360
-    gutter_left = 12
-    center = width - 2 * margin - left - right - gutter_left - gutter
-    center_x, right_x = margin + left + gutter_left, width - margin - right
+    center = width - 2 * (margin + rail + gutter)
+    center_x, right_x = margin + rail + gutter, width - margin - rail
 
-    # Right rail: two rows of compact arc gauges, with four column positions per row.
-    resource_h = 176
-    right_top_clearance = top + resource_h + 12 + 204 + 12
-
-    # Center: quota rows sit at the bottom, the calendar above them, and the
-    # task grid takes what is left. Wide displays keep a fixed quota band
-    # alongside the billing map; the renderer fits and pages its two columns.
-    row = 16 if center >= 880 else 40 if center >= 760 else 76
-    is_wide = width >= 1600
-    account_count = counts.get("accounts", 0) or 1
-    centered_w = width - 2 * center_x
-    two_col = is_wide and centered_w >= 1200
-    max_quota_available = height - margin - right_top_clearance
-    quota_limit = min(int(available * (0.55 if available >= 900 else 0.44)), max_quota_available)
-    quota_rows = max(1, min(account_count, quota_limit // row))
-    stacked_extra = 6 * counts.get("gemini_pro", 0) if row <= 16 else 0
-    quota_h = BOTTOM_ROW_HEIGHT if two_col else max(100, quota_rows * row + stacked_extra)
-    github = env.get("GITHUB_OVERLAY_ENABLED", "1") != "0"
-    github_h = 128 if available >= 900 else 112
-    quota_y = height - margin - quota_h
-    github_y = quota_y - 12 - github_h
-    # A task row reserves 124px so a three-line title wraps without clipping.
-    task_bottom = github_y - 12 if github else quota_y - 12
-    task_h = max(124, task_bottom - top)
-    if two_col:
-        # Centered on the monitor: x stays at the center column's left edge and
-        # the width leaves equal margins on both sides.
-        quota_w = centered_w
-        quota_x = center_x
-    elif not is_wide:
-        # Narrow monitors need the full center width for quota windows and
-        # countdowns. Keep the vertical reservation so neighboring panels stay
-        # put; the renderer anchors its compact rows within this region.
-        quota_w = center
-        quota_x = center_x
+    # Center: quota rows sit at the bottom and the task cards take what is left.
+    # From 840px the quota panel has two columns of stacked providers, or up to four
+    # with their headings on top, where a lone account takes a row per window.
+    # Columns too tall for the shared band at the tightest pitch raise it, spend map
+    # included, and the renderer pages what is left. Narrower panels are a list whose
+    # height follows the cached accounts.
+    row = 24 if center >= 560 else 76
+    quota_rows = counts.get("quota_rows") or []
+    if env.get("RATE_LIMIT_PANEL_LAYOUT", "").strip().lower() == "columns":
+        columns, gap, heading, pitch = [-14] * max(1, min(4, (center + 36) // 286)), 14, 52, 24
+        quota_rows = [3 if rows == 1 else rows for rows in quota_rows]
     else:
-        quota_w = center - 240
-        quota_x = center_x + (center - quota_w) // 2
+        columns, gap, heading, pitch = [-10, -10], 10, 16, 20
+    for rows in sorted(quota_rows, reverse=True):
+        columns[columns.index(min(columns))] += gap + max(60, heading + pitch * rows)
+    band_h = quota_h = min(240, max(BAND_HEIGHT, *columns))
+    if center < 840:
+        band_h = BAND_HEIGHT
+        limit = int(available * (0.55 if available >= 900 else 0.44))
+        quota_h = max(100, max(1, min(counts.get("accounts", 0) or 1, limit // row)) * row)
+    quota_y = height - margin - quota_h
+    task_h = max(124, quota_y - 24 - top)
 
-    # Bottom right: a compact 112px-deep map with clearance for its markers.
-    billing_w = left
-    billing_x = width - margin - billing_w
-    billing_clearance = 8 if billing_w < 480 else 16
-    billing_h = BOTTOM_ROW_HEIGHT + 2 * billing_clearance
-    billing_y = height - margin - billing_h
+    # The right rail ends in the spend map. A vertical contribution calendar runs up to a
+    # year down the screen edge from the resource dials, and the left stack fills the
+    # band. A horizontal one sits on the spend map, and the left stack rises to its top.
+    # Days are 12px apart.
+    billing_y = height - margin - band_h
+    if env.get("GITHUB_CALENDAR", "").strip().lower() == "horizontal":
+        github_w, github_h = rail, 7 * 12
+        github_y = left_top = billing_y - 16 - github_h
+    else:
+        github_w, github_y, left_top = 7 * 12 - 2, top + RESOURCE_HEIGHT + 24, billing_y
+        github_h = 12 * max(1, min(53, (billing_y - 16 - github_y) // 12))
 
-    # Left rail: sessions join repositories at the top. The standalone sessions
-    # rectangle is used only when Git is disabled. The thermometer and compact
-    # personal-metrics (running + weight) sit side-by-side at the bottom left,
-    # between the left monitor edge and the rate-limit panel, above Minecraft
-    # when enabled, with room reserved in the list.
+    # Left rail: sessions join repositories at the top; the standalone sessions
+    # rectangle is used only when Git is disabled. Weather, personal metrics, and
+    # Minecraft stack up from the bottom to `left_top`.
     # A disabled Minecraft panel keeps a valid rectangle; only its reservation
     # in the rail collapses, so the launcher can enable it without replanning.
     minecraft = env.get("MINECRAFT_OVERLAY_ENABLED", "1") != "0"
-    minecraft_h = 100
-    minecraft_foot = minecraft_h + gutter if minecraft else 0
-    thermometer_w = 120
-    thermometer_h = BOTTOM_ROW_HEIGHT + 12
-    thermometer_y = height - margin - minecraft_foot - thermometer_h
-    thermometer_foot = thermometer_h + gutter if enabled(env, "WEATHER_OVERLAY_ENABLED") else 0
-    left_foot = minecraft_foot + thermometer_foot
-    weather_x = margin + thermometer_w + 8
-    weather_w = left - thermometer_w - 8
-    weather_h = BOTTOM_ROW_HEIGHT
-    weather_y = thermometer_y + thermometer_h - weather_h
+    thermometer_h, minecraft_h = 52, 20
+    minecraft_foot = minecraft_h + 8 if minecraft else 0
+    weather_h = height - margin - minecraft_foot - left_top - thermometer_h - 8
+    weather_y = height - margin - minecraft_foot - weather_h
+    thermometer_y = weather_y - 8 - thermometer_h
+    weather_foot = thermometer_h + 8 + weather_h if enabled(env, "WEATHER_OVERLAY_ENABLED") else 0
+    left_foot = minecraft_foot + weather_foot + 24
     # Keep the transparent rail available for future cache updates. Cairo
     # measures and fits the live list, independently of its size at launch.
     git_top = int((env.get("GIT_GAP_Y") or "").strip() or top)
@@ -195,15 +177,15 @@ def plan(width, height, top=40, counts=None, env=None, scale=1.0):
     sessions_y = sessions_bottom - sessions_h
     windows = {
         "linear": [center_x, top, center, task_h],
-        "rate-limit-panel": [quota_x, quota_y, quota_w, quota_h],
-        "github": [center_x, github_y, center, github_h],
-        "git": [margin, top, left, git_h],
-        "sessions": [margin, sessions_y, left, sessions_h],
-        "minecraft": [margin, height - margin - minecraft_h, left, minecraft_h],
-        "resource-monitor": [right_x, top, right, resource_h],
-        "billing": [billing_x, billing_y, billing_w, billing_h],
-        "weather": [weather_x, weather_y, weather_w, weather_h],
-        "thermometer": [margin, thermometer_y, thermometer_w, thermometer_h],
+        "rate-limit-panel": [center_x, quota_y, center, quota_h],
+        "github": [right_x + rail - github_w, github_y, github_w, github_h],
+        "git": [margin, top, rail, git_h],
+        "sessions": [margin, sessions_y, rail, sessions_h],
+        "minecraft": [margin, height - margin - minecraft_h, rail, minecraft_h],
+        "resource-monitor": [right_x, top, rail, RESOURCE_HEIGHT],
+        "billing": [right_x, billing_y, rail, band_h],
+        "weather": [margin, weather_y, rail, weather_h],
+        "thermometer": [margin, thermometer_y, rail, thermometer_h],
     }
     # Existing positional overrides retain their edge semantics even though
     # every generated window now uses explicit top-left coordinates.
@@ -220,10 +202,10 @@ def plan(width, height, top=40, counts=None, env=None, scale=1.0):
             if raw.strip():
                 offset = int(raw)
                 rect[axis] = dimension - offset - rect[axis + 2] if edge else offset
-    # Align the visible near edge; the marker clearance extends below it.
+    # The spend map keeps the quota panel's bottom edge when only that one moves.
     if not env.get("BILLING_GAP_Y", "").strip():
         quota = windows["rate-limit-panel"]
-        windows["billing"][1] = quota[1] + quota[3] + billing_clearance - billing_h
+        windows["billing"][1] = quota[1] + quota[3] - band_h
     return windows
 
 
